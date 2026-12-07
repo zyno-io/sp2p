@@ -310,7 +310,7 @@ func tarInfoDir(dir string, info *TarInfo) error {
 
 const (
 	// maxEntries is the maximum number of entries in a tar archive.
-	maxEntries = 100_000
+	maxEntries = 1_000_000
 	// maxPathLen is the maximum length of a tar entry path.
 	maxPathLen = 4096
 	// maxPathDepth is the maximum directory depth of a tar entry path.
