@@ -262,7 +262,10 @@ async function flushCLIDiagnostics(failed: boolean): Promise<void> {
     // below, even though -format json keeps it off stdout/stderr already —
     // never log transfer codes.
     const resolvedCode = await cli.code.catch(() => null);
-    const redact = (text: string): string => resolvedCode ? text.split(resolvedCode).join("[redacted]") : text;
+    const redact = (text: string): string => {
+      const redacted = resolvedCode ? text.split(resolvedCode).join("[redacted]") : text;
+      return redacted.replace(/[2-9a-hjkmnp-z]{8}-(?:pqc1\.)?[0-9A-Za-z]+/g, "[redacted]");
+    };
     console.log(`[diagnostics] ${label}: ${cli.eventLog.length} JSON events`);
     for (const line of cli.eventLog) console.log(`[diagnostics] ${label} event: ${redact(line)}`);
     if (cli.stderr.length) console.log(`[diagnostics] ${label}: ${cli.stderr.length} stderr chunks`);

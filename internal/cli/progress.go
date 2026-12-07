@@ -398,6 +398,7 @@ func (p *Progress) render() {
 
 	// Mark where content starts so we can count lines.
 	contentStart := buf.Len()
+	wrappedRows := 0
 
 	switch p.phase {
 	case PhasePreparing, PhaseInit, PhasePeerJoined, PhaseKeyExchange:
@@ -410,14 +411,14 @@ func (p *Progress) render() {
 			// Keep the complete prompt copyable, but include every wrapped row in
 			// the ephemeral frame so it disappears when the receiver joins.
 			buf.WriteByte('\n')
-			writeWrappedLine(&buf, "  "+agentPrompt(p.shareCode, p.shareBaseURL), w)
+			wrappedRows += writeCopyableLine(&buf, w, "  "+agentPrompt(p.shareCode, p.shareBaseURL))
 			buf.WriteByte('\n')
 			if p.showQR {
 				renderQRTo(&buf, p.qrURL)
 				fmt.Fprintf(&buf, "  (press q to hide)\n\n")
 				fmt.Fprintf(&buf, "  %-45s %s", phaseLabels[p.phase], spinnerChars[p.spinIdx])
 			} else {
-				writeShareInfoTo(&buf, p.shareCode, p.shareBaseURL, p.qrURL != "", w)
+				wrappedRows += writeShareInfoTo(&buf, p.shareCode, p.shareBaseURL, p.qrURL != "", w)
 				fmt.Fprintf(&buf, "  %-45s %s", phaseLabels[p.phase], spinnerChars[p.spinIdx])
 			}
 		} else {
@@ -448,30 +449,34 @@ func (p *Progress) render() {
 
 	// Count lines in the content we just wrote.
 	content := buf.Bytes()[contentStart:]
-	p.lastLines = 1 + bytes.Count(content, []byte{'\n'})
+	p.lastLines = 1 + bytes.Count(content, []byte{'\n'}) + wrappedRows
 
 	p.out.Write(buf.Bytes())
 }
 
-// writeShareInfoTo writes the share info block to a buffer.
-// Lines are truncated to terminal width to prevent wrapping.
-func writeShareInfoTo(buf *bytes.Buffer, code, baseURL string, hasQR bool, w int) {
-	buf.WriteByte('\n')
-	writeLn(buf, w, "  Receive via:")
-	if hasQR {
-		writeLn(buf, w, "  ▸    Browser:  %s/r#%s  (press q for QR code)", baseURL, code)
-	} else {
-		writeLn(buf, w, "  ▸    Browser:  %s/r#%s", baseURL, code)
+// writeShareInfoTo preserves each complete command and URL on one logical
+// line. Return the extra terminal rows consumed when those lines wrap.
+func writeShareInfoTo(buf *bytes.Buffer, code, baseURL string, hasQR bool, w int) int {
+	var wrappedRows int
+	write := func(format string, args ...any) {
+		wrappedRows += writeCopyableLine(buf, w, fmt.Sprintf(format, args...))
 	}
-	writeLn(buf, w, "  ▸   Terminal:  sp2p receive %s", code)
-	writeLn(buf, w, "            or:  curl -f %s/r | sh -s %s", baseURL, code)
-	writeLn(buf, w, "            or:  wget -qO- %s/r | sh -s %s", baseURL, code)
-	writeLn(buf, w, "  ▸ PowerShell:  & ([scriptblock]::Create((irm %s/ps/r))) '%s'", baseURL, code)
-	writeLn(buf, w, "  * Terminal commands download a temporary SP2P CLI, receive the file, then clean up")
 	buf.WriteByte('\n')
+	write("  Receive via:")
+	if hasQR {
+		write("  ▸    Browser:  %s/r#%s  (press q for QR code)", baseURL, code)
+	} else {
+		write("  ▸    Browser:  %s/r#%s", baseURL, code)
+	}
+	write("  ▸   Terminal:  sp2p receive %s", code)
+	write("            or:  curl -f %s/r | sh -s %s", baseURL, code)
+	write("            or:  wget -qO- %s/r | sh -s %s", baseURL, code)
+	write("  ▸ PowerShell:  & ([scriptblock]::Create((irm %s/ps/r))) '%s'", baseURL, code)
+	write("  * Terminal commands download a temporary SP2P CLI, receive the file, then clean up")
+	buf.WriteByte('\n')
+	return wrappedRows
 }
 
-// renderQRTo renders the QR code into a buffer.
 func renderQRTo(buf *bytes.Buffer, url string) {
 	var qrBuf bytes.Buffer
 	qrterminal.GenerateWithConfig(url, qrterminal.Config{
@@ -547,41 +552,12 @@ func termWidth() int {
 	return w
 }
 
-// truncLine truncates a string to fit within maxWidth visible characters.
-func truncLine(s string, maxWidth int) string {
-	if utf8.RuneCountInString(s) <= maxWidth {
-		return s
-	}
-	runes := []rune(s)
-	if maxWidth <= 1 {
-		return string(runes[:maxWidth])
-	}
-	return string(runes[:maxWidth-1]) + "…"
-}
-
-// writeLn writes a truncated line (with trailing newline) to the buffer.
-func writeLn(buf *bytes.Buffer, width int, format string, args ...any) {
-	line := fmt.Sprintf(format, args...)
-	line = strings.TrimRight(line, "\n")
-	buf.WriteString(truncLine(line, width))
-	buf.WriteByte('\n')
-}
-
-// writeWrappedLine preserves the full text while making each terminal row
-// explicit, so render can count and later clear it. Unlike other share hints,
-// the agent prompt must not truncate the code or the guide URL.
-func writeWrappedLine(buf *bytes.Buffer, text string, width int) {
-	if width <= 0 {
-		width = 80
-	}
-	runes := []rune(text)
-	for len(runes) > width {
-		buf.WriteString(string(runes[:width]))
-		buf.WriteByte('\n')
-		runes = runes[width:]
-	}
-	buf.WriteString(string(runes))
-	buf.WriteByte('\n')
+// writeCopyableLine leaves wrapping to the terminal, so a pasted command
+// contains no inserted newlines. Count the wrapped rows for progress cleanup.
+func writeCopyableLine(buf *bytes.Buffer, width int, line string) int {
+	fmt.Fprintln(buf, line)
+	columns := utf8.RuneCountInString(line)
+	return (columns - 1) / width
 }
 
 func methodIcon(state string) string {

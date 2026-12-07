@@ -155,7 +155,7 @@ export async function deriveKeys(
   receiverPub: Uint8Array,
   hybrid?: HybridExchange,
 ): Promise<DerivedKeys> {
-  if (usesHybrid(seed) !== Boolean(hybrid) || (hybrid && transferProtocol(senderPub, receiverPub) !== 3)) {
+  if (hybrid && (!usesHybrid(seed) || transferProtocol(senderPub, receiverPub) !== 3)) {
     throw new Error(HYBRID_REQUIRED);
   }
   // X25519 DH shared secret.
