@@ -112,7 +112,7 @@ export interface TarArchive {
 }
 
 export function createTar(files: File[]): TarArchive {
-  if (files.length > 100000) throw new Error("Too many archive entries");
+  if (files.length > 1_000_000) throw new Error("Too many archive entries");
   const names = new Set<string>();
   const headers = files.map((file, index) => {
     const name = file.webkitRelativePath || file.name;
