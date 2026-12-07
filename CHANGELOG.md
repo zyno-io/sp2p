@@ -6,6 +6,8 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-07
+
 ### Security
 
 - New file, tunnel, and rsync sessions use hybrid X25519 + ML-KEM-768 with 256-bit link secrets. Updated receivers still open older links. Use the sender's legacy crypto option for an older receiver.
