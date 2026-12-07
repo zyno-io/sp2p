@@ -22,9 +22,17 @@ import (
 	"github.com/zyno-io/sp2p/internal/server"
 )
 
-// codePattern matches the transfer code printed by the sender.
-// Session ID: 8 chars from the unambiguous alphabet, followed by - and base62 seed.
-var codePattern = regexp.MustCompile(`[23456789a-hj-np-z]{8}-[0-9A-Za-z]+`)
+// Only read the complete command line. The code can appear elsewhere in
+// the sender's display.
+var codePattern = regexp.MustCompile(`sp2p receive ([23456789a-hj-np-z]{8}-(?:pqc1\.)?[0-9A-Za-z]+)\r?$`)
+
+func codeFromProgress(line string) string {
+	match := codePattern.FindStringSubmatch(line)
+	if match == nil {
+		return ""
+	}
+	return match[1]
+}
 
 // buildBinary builds the sp2p CLI binary and returns its path.
 func buildBinary(t *testing.T) string {
@@ -108,7 +116,7 @@ func TestE2E_SendReceiveFile(t *testing.T) {
 		for scanner.Scan() {
 			line := scanner.Text()
 			senderOutput.WriteString(line + "\n")
-			if code := codePattern.FindString(line); code != "" {
+			if code := codeFromProgress(line); code != "" {
 				select {
 				case codeCh <- code:
 				default:
@@ -219,7 +227,7 @@ func TestE2E_SendReceiveStdin(t *testing.T) {
 		for scanner.Scan() {
 			line := scanner.Text()
 			senderOutput.WriteString(line + "\n")
-			if code := codePattern.FindString(line); code != "" {
+			if code := codeFromProgress(line); code != "" {
 				select {
 				case codeCh <- code:
 				default:
@@ -315,7 +323,7 @@ func TestE2E_SendReceiveLargeFile(t *testing.T) {
 		for scanner.Scan() {
 			line := scanner.Text()
 			senderOutput.WriteString(line + "\n")
-			if code := codePattern.FindString(line); code != "" {
+			if code := codeFromProgress(line); code != "" {
 				select {
 				case codeCh <- code:
 				default:
@@ -410,7 +418,7 @@ func TestE2E_SendReceiveFolder(t *testing.T) {
 		for scanner.Scan() {
 			line := scanner.Text()
 			senderOutput.WriteString(line + "\n")
-			if code := codePattern.FindString(line); code != "" {
+			if code := codeFromProgress(line); code != "" {
 				select {
 				case codeCh <- code:
 				default:
@@ -535,7 +543,7 @@ func TestE2E_SendReceiveMultiFile(t *testing.T) {
 		for scanner.Scan() {
 			line := scanner.Text()
 			senderOutput.WriteString(line + "\n")
-			if code := codePattern.FindString(line); code != "" {
+			if code := codeFromProgress(line); code != "" {
 				select {
 				case codeCh <- code:
 				default:
@@ -648,7 +656,7 @@ func TestE2E_SendReceiveStdinWithName(t *testing.T) {
 		for scanner.Scan() {
 			line := scanner.Text()
 			senderOutput.WriteString(line + "\n")
-			if code := codePattern.FindString(line); code != "" {
+			if code := codeFromProgress(line); code != "" {
 				select {
 				case codeCh <- code:
 				default:

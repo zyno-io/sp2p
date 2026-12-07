@@ -148,6 +148,7 @@ func runSend(ctx context.Context, cfg config.Config, serverURL, baseURL string) 
 		parallelDefault = *cfg.Parallel
 	}
 	parallel := fs.Int("parallel", parallelDefault, "parallel connections: 0=auto, 1=single, 2-6=request count (WebRTC auto uses up to 8)")
+	legacyCrypto := fs.Bool("legacy-crypto", false, "use classical encryption for an older receiver")
 	allowRelay := fs.Bool("allow-relay", cfg.AllowRelay, "allow TURN relay without prompting")
 	verbose := fs.Bool("v", cfg.Verbose, "verbose diagnostic output")
 	format := fs.String("format", "human", "output format: human or json")
@@ -212,6 +213,7 @@ func runSend(ctx context.Context, cfg config.Config, serverURL, baseURL string) 
 		CompressLevel: *compress,
 		Transport:     transportMode,
 		Parallel:      *parallel,
+		LegacyCrypto:  *legacyCrypto,
 		RelayOK:       *allowRelay,
 		Verbose:       *verbose,
 		ClientVersion: version,

@@ -72,6 +72,8 @@
           <input type="file" class="file-input" hidden multiple>
         </div>
 
+        <label class="crypto-compatibility"><input class="legacy-crypto" type="checkbox"> Use classical encryption for an older receiver</label>
+
         <section class="zero-install-section" aria-label="Send without installing">
           <div class="cmd-head">
             <p class="cmd-title">Or send from your terminal</p>
@@ -450,11 +452,11 @@ scoop install sp2p</code>
         <div class="trust-list">
           <article class="trust-item reveal">
             <h3>Encrypted end to end, every time</h3>
-            <p>Each transfer starts with fresh X25519 keys. HKDF-SHA256 derives a separate AES-256-GCM key for each direction, and both sides confirm the keys before any data moves, so a wrong code or a meddling middleman aborts the transfer.</p>
+            <p>New transfers combine fresh X25519 keys and ML-KEM-768 to derive separate AES-256-GCM keys for each direction. Both peers confirm the keys before sending data.</p>
           </article>
           <article class="trust-item reveal">
             <h3>The link is the key</h3>
-            <p>A share link looks like <code>/r#SESSION-SEED</code>. Browsers never send the part after <code>#</code> to a server, and the receive page clears it from the address bar once read. The server learns the session ID; the 128-bit seed that keys the encryption never reaches it. Anyone holding the whole link can receive, so share it like a password. Both screens show a verification code you can compare for extra assurance.</p>
+            <p>A new share link looks like <code>/r#SESSION-pqc1.SEED</code>. Browsers keep the fragment private, and the receive page clears it from the address bar after reading it. The server learns the session ID. The 256-bit seed stays with the two peers. Anyone holding the whole link can receive, so share it like a password. Both screens show a verification code you can compare for extra assurance.</p>
           </article>
           <article class="trust-item reveal">
             <h3>The server introduces, it doesn't carry</h3>

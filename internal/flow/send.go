@@ -25,6 +25,7 @@ type SendConfig struct {
 	BaseURL       string             // Public base URL for share links
 	Meta          *transfer.Metadata // File metadata (from PrepareInput)
 	Reader        io.Reader          // File data source
+	LegacyCrypto  bool               // Create an unversioned link for an older receiver
 	RelayOK       bool               // Allow TURN relay without prompting
 	ClientVersion string             // Client version for update check
 	CompressLevel int                // zstd compression level (0=disabled, 1-9)
@@ -37,7 +38,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	meta := cfg.Meta
 
 	// Generate encryption seed.
-	seedEncoded, seedRaw, err := crypto.GenerateSeed()
+	seedEncoded, seedRaw, err := crypto.GenerateTransferSeed(cfg.LegacyCrypto)
 	if err != nil {
 		return fmt.Errorf("generating seed: %w", err)
 	}
@@ -124,6 +125,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	}
 
 	// Wait for peer, exchange keys.
+	var peerExchange signal.CryptoExchange
 	var receiverPub []byte
 	var peerClientType string
 	var peerParallelTCP bool
@@ -143,29 +145,16 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 				h.OnVerbose(fmt.Sprintf("peer joined (clientType=%s)", peerClientType))
 				h.OnPhaseChanged(PhasePeerJoined)
 				h.OnPhaseChanged(PhaseKeyExchange)
-				ce := signal.CryptoExchange{PublicKey: kp.Public, ParallelWebRTC: cfg.Parallel != 1}
-				if cfg.Transport == conn.TransportAuto && meta.Size >= tcpPreferThreshold {
-					ce.PreferTCP = true
-				}
-				// Advertise parallel TCP only for CLI-to-CLI transfers and
-				// only if not explicitly disabled (parallel=1).
-				// peerClientType is guaranteed to be set here because the server
-				// delivers PeerJoined (which sets it) before forwarding the
-				// peer's CryptoExchange message.
-				if peerClientType == signal.ClientTypeCLI && cfg.Parallel != 1 {
-					ce.ParallelTCPV3 = true
-				}
-				if err := sigClient.Send(ctx, signal.TypeCrypto, ce); err != nil {
-					return fmt.Errorf("sending public key: %w", err)
-				}
 			case signal.TypeCrypto:
-				var ce signal.CryptoExchange
-				if err := env.ParsePayload(&ce); err != nil {
+				if err := env.ParsePayload(&peerExchange); err != nil {
 					return fmt.Errorf("parsing crypto: %w", err)
 				}
-				receiverPub = ce.PublicKey
-				peerParallelTCP = ce.ParallelTCPV3
-				peerParallelWebRTC = ce.ParallelWebRTC
+				if len(peerExchange.PublicKey) != crypto.KeySize {
+					return fmt.Errorf("invalid receiver public key")
+				}
+				receiverPub = peerExchange.PublicKey
+				peerParallelTCP = peerExchange.ParallelTCPV3
+				peerParallelWebRTC = peerExchange.ParallelWebRTC
 			case signal.TypePeerLeft:
 				h.OnError("Receiver disconnected")
 				return fmt.Errorf("peer disconnected")
@@ -181,16 +170,22 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 		}
 	}
 
-	// Derive keys.
 	protocol, err := crypto.TransferProtocol(kp.Public, receiverPub)
 	if err != nil {
 		return err
 	}
-	h.OnVerbose("public keys exchanged, deriving session keys")
-	keys, err := crypto.DeriveKeys(kp.Private, receiverPub, seedRaw, sessionID, kp.Public, receiverPub)
+	keys, kemCiphertext, err := crypto.DeriveSenderKeys(kp, receiverPub, peerExchange.MLKEM768, seedRaw, sessionID)
 	if err != nil {
-		h.OnError("Encryption handshake failed")
-		return err
+		return fmt.Errorf("encryption handshake failed: %w", err)
+	}
+	if err := sigClient.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{
+		PublicKey:      kp.Public,
+		MLKEM768:       kemCiphertext,
+		ParallelTCPV3:  peerClientType == signal.ClientTypeCLI && cfg.Parallel != 1,
+		ParallelWebRTC: cfg.Parallel != 1,
+		PreferTCP:      cfg.Transport == conn.TransportAuto && meta.Size >= tcpPreferThreshold,
+	}); err != nil {
+		return fmt.Errorf("sending key exchange response: %w", err)
 	}
 	h.OnVerifyCode(keys.VerifyCode)
 
@@ -307,6 +302,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	}
 	h.OnVerbose("key confirmation successful")
 	reportProtocol(protocol, h)
+	reportHybridSuite(seedRaw, h)
 
 	// Encrypted stream.
 	h.OnVerbose("establishing encrypted stream")
@@ -322,24 +318,19 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	canParallel := protocol == 3 && peerParallelTCP && estResult.TCPResult != nil && cfg.Parallel != 1
 	if canParallel {
 		h.OnVerbose("negotiating parallel TCP connections")
-		sharedSecret, ssErr := crypto.ComputeSharedSecret(kp.Private, receiverPub)
-		if ssErr != nil {
-			return fmt.Errorf("parallel shared secret: %w", ssErr)
+		pfrw, pd, negErr := negotiateSender(ctx, encStream, p2pConn, estResult.TCPResult,
+			keys.ParallelRoot, seedRaw, meta.Size, cfg.Parallel,
+			sessionID, kp.Public, receiverPub,
+			func(msg string) { h.OnVerbose(msg) })
+		if negErr != nil {
+			return fmt.Errorf("parallel negotiation failed: %w", negErr)
 		} else {
-			pfrw, pd, negErr := negotiateSender(ctx, encStream, p2pConn, estResult.TCPResult,
-				sharedSecret, seedRaw, meta.Size, cfg.Parallel,
-				sessionID, kp.Public, receiverPub,
-				func(msg string) { h.OnVerbose(msg) })
-			if negErr != nil {
-				return fmt.Errorf("parallel negotiation failed: %w", negErr)
-			} else {
-				frw = pfrw
-				deadliner = pd
-				if ms, ok := pfrw.(*transfer.MultiStream); ok {
-					multiStream = ms
-					h.OnParallelStreams(ms.StreamCount())
-					defer ms.Close()
-				}
+			frw = pfrw
+			deadliner = pd
+			if ms, ok := pfrw.(*transfer.MultiStream); ok {
+				multiStream = ms
+				h.OnParallelStreams(ms.StreamCount())
+				defer ms.Close()
 			}
 		}
 	}

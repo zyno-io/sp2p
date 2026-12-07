@@ -23,10 +23,12 @@ import {
   generateKeyPair,
   exportTransferPublicKey,
   transferProtocol,
-  importPublicKey,
-  deriveKeys,
-  generateSeed,
-  decodeSeed,
+  generateKEMKeyPair,
+  deriveSenderKeys,
+  deriveReceiverKeys,
+  generateTransferSeed,
+  decodeTransferSeed,
+  usesHybrid,
   parseCode,
   EncryptedChannel,
   encryptFileInfo,
@@ -516,6 +518,7 @@ async function initSend(): Promise<void> {
   const usageSection = $(".usage-section");
   const installSection = document.querySelector<HTMLElement>(".install-section");
   const fileInput = $(".file-input") as HTMLInputElement;
+  const legacyCrypto = $(".legacy-crypto") as HTMLInputElement;
   const shareDisplay = $(".share-display");
   const shareUrl = $(".share-url");
   const shareCurl = $(".share-curl");
@@ -560,6 +563,7 @@ async function initSend(): Promise<void> {
     let transferSize = file.size;
     let preparedArchive: TarArchive | undefined;
     hide(dropZone);
+    hide($(".crypto-compatibility"));
     hide(zeroInstallSection);
     hide(usageSection);
     if (installSection) hide(installSection);
@@ -576,7 +580,7 @@ async function initSend(): Promise<void> {
       }
       // Step 1: Generate seed.
       log("generating encryption seed");
-      const { encoded: seedEncoded, raw: seedRaw } = generateSeed();
+      const { encoded: seedEncoded, raw: seedRaw } = generateTransferSeed(legacyCrypto.checked);
 
       // Step 2: Connect to signaling server.
       setStepStatus($(".step-connect"), "active");
@@ -642,22 +646,13 @@ async function initSend(): Promise<void> {
       log("generating X25519 key pair");
       const kp = await generateKeyPair();
       const myPub = await exportTransferPublicKey(kp.publicKey);
-      sigClient.send("crypto", { publicKey: bytesToBase64(myPub), parallelWebRTC: true });
-
       const cryptoMsg = await cryptoPromise;
       const peerPub = base64ToBytes(cryptoMsg.payload.publicKey);
       const protocol = transferProtocol(myPub, peerPub);
-      const peerKey = await importPublicKey(peerPub);
-
-      log("public keys exchanged, deriving session keys");
-      const keys = await deriveKeys(
-        kp.privateKey,
-        peerKey,
-        seedRaw,
-        sessionId,
-        myPub,
-        peerPub
+      const { keys, kemCiphertext } = await deriveSenderKeys(
+        kp.privateKey, seedRaw, sessionId, myPub, peerPub, cryptoMsg.payload.mlkem768,
       );
+      sigClient.send("crypto", { publicKey: bytesToBase64(myPub), mlkem768: kemCiphertext, parallelWebRTC: true });
       setStepStatus($(".step-crypto"), "done");
 
       // Show verification code so both sides can confirm the connection.
@@ -686,6 +681,7 @@ async function initSend(): Promise<void> {
       log("authenticating and confirming data channel");
       const extraBuffered = await confirmDataChannel(dc, keys, myPub, peerPub, true, protocol);
       log("key confirmation successful");
+      log(usesHybrid(seedRaw) ? "authenticated hybrid key exchange: X25519 + ML-KEM-768" : "authenticated legacy key exchange: X25519");
       showProtocol(protocol);
       log("establishing encrypted stream");
       const enc = new EncryptedChannel(
@@ -841,7 +837,7 @@ async function initReceive(): Promise<void> {
   try {
     const { sessionId, seed: seedEncoded } = parseCode(hash);
     log(`parsed transfer code: session ${sessionId}`);
-    const seedRaw = decodeSeed(seedEncoded);
+    const seedRaw = decodeTransferSeed(seedEncoded);
     const code = `${sessionId}-${seedEncoded}`;
 
     // Show steps immediately so the user sees progress right away.
@@ -928,22 +924,18 @@ async function initReceive(): Promise<void> {
     log("generating X25519 key pair");
     const kp = await generateKeyPair();
     const myPub = await exportTransferPublicKey(kp.publicKey);
-    sigClient.send("crypto", { publicKey: bytesToBase64(myPub), parallelWebRTC: true });
+    const kemKeyPair = generateKEMKeyPair(seedRaw);
+    sigClient.send("crypto", {
+      publicKey: bytesToBase64(myPub),
+      mlkem768: kemKeyPair && bytesToBase64(kemKeyPair.publicKey),
+      parallelWebRTC: true,
+    });
 
     const cryptoMsg = await cryptoPromise;
     const peerPub = base64ToBytes(cryptoMsg.payload.publicKey);
     const protocol = transferProtocol(peerPub, myPub);
-    const peerKey = await importPublicKey(peerPub);
-
-    log("public keys exchanged, deriving session keys");
-    // Sender's pub is peerPub, receiver's pub is myPub.
-    const keys = await deriveKeys(
-      kp.privateKey,
-      peerKey,
-      seedRaw,
-      sessionId,
-      peerPub,
-      myPub
+    const keys = await deriveReceiverKeys(
+      kp.privateKey, seedRaw, sessionId, peerPub, myPub, kemKeyPair, cryptoMsg.payload.mlkem768,
     );
     setStepStatus($(".step-crypto"), "done");
 
@@ -972,6 +964,7 @@ async function initReceive(): Promise<void> {
     log("authenticating and confirming data channel");
     const extraBuffered = await confirmDataChannel(dc, keys, peerPub, myPub, false, protocol);
     log("key confirmation successful");
+    log(usesHybrid(seedRaw) ? "authenticated hybrid key exchange: X25519 + ML-KEM-768" : "authenticated legacy key exchange: X25519");
     showProtocol(protocol);
     log("establishing encrypted stream");
     const enc = new EncryptedChannel(

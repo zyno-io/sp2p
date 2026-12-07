@@ -51,18 +51,29 @@ func TestAgentPromptClearedWithShareDisplay(t *testing.T) {
 	}
 }
 
-func TestAgentPromptWrapPreservesFullText(t *testing.T) {
-	prompt := "  " + agentPrompt(strings.Repeat("a", 64), "https://sp2p.io")
+func TestShareCommandsPreserveFullHybridCode(t *testing.T) {
+	code := "abcdefgh-pqc1." + strings.Repeat("a", 43)
+	const baseURL = "https://sp2p.io"
 	for _, width := range []int{40, 80, 200} {
 		var buf bytes.Buffer
-		writeWrappedLine(&buf, prompt, width)
-		if strings.ReplaceAll(buf.String(), "\n", "") != prompt {
-			t.Fatal("wrapping truncated or changed the agent prompt")
-		}
-		for _, row := range strings.Split(buf.String(), "\n") {
-			if utf8.RuneCountInString(row) > width {
-				t.Fatal("prompt row would wrap without being counted")
+		prompt := "  " + agentPrompt(code, baseURL)
+		rows := writeCopyableLine(&buf, width, prompt)
+		rows += writeShareInfoTo(&buf, code, baseURL, true, width)
+		display := buf.String()
+		for _, command := range []string{
+			prompt, baseURL + "/r#" + code, "sp2p receive " + code,
+			"| sh -s " + code, "'" + code + "'",
+		} {
+			if !strings.Contains(display, command) {
+				t.Fatalf("share command was split or truncated at width %d", width)
 			}
+		}
+		screen := &progressScreen{width: width}
+		if _, err := screen.Write(buf.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if screen.y != bytes.Count(buf.Bytes(), []byte{'\n'})+rows {
+			t.Fatalf("wrong wrapped row count at width %d", width)
 		}
 	}
 }

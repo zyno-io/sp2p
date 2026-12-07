@@ -20,6 +20,7 @@ type SendConfig struct {
 	BaseURL       string   // Public base URL for display
 	Paths         []string // File/folder paths, or ["-"] for stdin
 	Name          string   // Override filename (useful for stdin)
+	LegacyCrypto  bool     // Generate a transfer code for pre-PQC receivers
 	RelayOK       bool     // Allow TURN relay without prompting
 	Verbose       bool     // Enable verbose diagnostic output
 	ClientVersion string   // Client version for update check
@@ -58,6 +59,7 @@ func Send(ctx context.Context, cfg SendConfig) error {
 		BaseURL:       cfg.BaseURL,
 		Meta:          meta,
 		Reader:        reader,
+		LegacyCrypto:  cfg.LegacyCrypto,
 		RelayOK:       cfg.RelayOK,
 		ClientVersion: cfg.ClientVersion,
 		CompressLevel: cfg.CompressLevel,
@@ -82,6 +84,7 @@ func sendMachine(ctx context.Context, cfg SendConfig) error {
 		BaseURL:       cfg.BaseURL,
 		Meta:          meta,
 		Reader:        reader,
+		LegacyCrypto:  cfg.LegacyCrypto,
 		RelayOK:       cfg.RelayOK,
 		ClientVersion: cfg.ClientVersion,
 		CompressLevel: cfg.CompressLevel,

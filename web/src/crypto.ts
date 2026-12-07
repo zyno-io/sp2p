@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-// E2E encryption using Web Crypto API (X25519 + AES-256-GCM).
+// End-to-end encryption using Web Crypto and ML-KEM-768.
+
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 
 const PROTOCOL_VERSION = 1;
 
@@ -69,6 +71,80 @@ export async function importPublicKey(raw: Uint8Array): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", bufferSource(raw), "X25519", true, []);
 }
 
+const HYBRID_SEED_PREFIX = "pqc1.";
+const HYBRID_REQUIRED = "This transfer requires X25519 + ML-KEM-768. Update both peers.";
+
+interface HybridExchange {
+  kemPublic: Uint8Array;
+  ciphertext: Uint8Array;
+  secret: Uint8Array;
+}
+
+type KEMKeyPair = ReturnType<typeof ml_kem768.keygen>;
+
+export function generateKEMKeyPair(seed: Uint8Array): KEMKeyPair | undefined {
+  return usesHybrid(seed) ? ml_kem768.keygen() : undefined;
+}
+
+function decodeKEMField(value: unknown, size: number): Uint8Array {
+  if (typeof value !== "string" || value.length !== 4 * Math.ceil(size / 3)) throw new Error(HYBRID_REQUIRED);
+  const bytes = base64ToBytes(value);
+  if (bytes.length !== size) throw new Error(HYBRID_REQUIRED);
+  return bytes;
+}
+
+export async function deriveSenderKeys(
+  privateKey: CryptoKey, seed: Uint8Array, sessionId: string,
+  senderPub: Uint8Array, receiverPub: Uint8Array, kemPublicWire: unknown,
+): Promise<{ keys: DerivedKeys; kemCiphertext?: string }> {
+  const receiverKey = await importPublicKey(receiverPub);
+  if (!usesHybrid(seed)) {
+    if (kemPublicWire !== undefined) throw new Error("Unexpected ML-KEM key for a legacy transfer link");
+    const keys = await deriveKeys(privateKey, receiverKey, seed, sessionId, senderPub, receiverPub);
+    return { keys };
+  }
+  const kemPublic = decodeKEMField(kemPublicWire, ml_kem768.lengths.publicKey!);
+  const { cipherText, sharedSecret } = ml_kem768.encapsulate(kemPublic);
+  try {
+    const keys = await deriveKeys(privateKey, receiverKey, seed, sessionId, senderPub, receiverPub,
+      { kemPublic, ciphertext: cipherText, secret: sharedSecret });
+    return { keys, kemCiphertext: bytesToBase64(cipherText) };
+  } finally {
+    sharedSecret.fill(0);
+  }
+}
+
+export async function deriveReceiverKeys(
+  privateKey: CryptoKey, seed: Uint8Array, sessionId: string,
+  senderPub: Uint8Array, receiverPub: Uint8Array, kemKeyPair: KEMKeyPair | undefined, kemCiphertextWire: unknown,
+): Promise<DerivedKeys> {
+  const senderKey = await importPublicKey(senderPub);
+  if (!kemKeyPair) {
+    if (usesHybrid(seed)) throw new Error(HYBRID_REQUIRED);
+    if (kemCiphertextWire !== undefined) throw new Error("Unexpected ML-KEM ciphertext for a legacy transfer link");
+    return deriveKeys(privateKey, senderKey, seed, sessionId, senderPub, receiverPub);
+  }
+  const ciphertext = decodeKEMField(kemCiphertextWire, ml_kem768.lengths.cipherText!);
+  const secret = ml_kem768.decapsulate(ciphertext, kemKeyPair.secretKey);
+  try {
+    return await deriveKeys(privateKey, senderKey, seed, sessionId, senderPub, receiverPub,
+      { kemPublic: kemKeyPair.publicKey, ciphertext, secret });
+  } finally {
+    secret.fill(0);
+    kemKeyPair.secretKey.fill(0);
+  }
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const result = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+  let position = 0;
+  for (const part of parts) {
+    result.set(part, position);
+    position += part.length;
+  }
+  return result;
+}
+
 // Perform X25519 DH and derive all session keys.
 export async function deriveKeys(
   myPrivateKey: CryptoKey,
@@ -76,8 +152,12 @@ export async function deriveKeys(
   seed: Uint8Array,
   sessionId: string,
   senderPub: Uint8Array,
-  receiverPub: Uint8Array
+  receiverPub: Uint8Array,
+  hybrid?: HybridExchange,
 ): Promise<DerivedKeys> {
+  if (hybrid && (!usesHybrid(seed) || transferProtocol(senderPub, receiverPub) !== 3)) {
+    throw new Error(HYBRID_REQUIRED);
+  }
   // X25519 DH shared secret.
   const sharedBits = await crypto.subtle.deriveBits(
     { name: "X25519", public: theirPublicKey },
@@ -91,26 +171,26 @@ export async function deriveKeys(
     throw new Error("Invalid DH shared secret (low-order point)");
   }
 
-  // HKDF-Extract: PRK = HMAC-SHA256(seed, shared)
-  const prkKey = await crypto.subtle.importKey(
-    "raw",
-    bufferSource(seed),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const prkBuf = await crypto.subtle.sign("HMAC", prkKey, shared);
-  const prk = new Uint8Array(prkBuf);
+  const encoder = new TextEncoder();
+  const sessionBytes = encoder.encode(sessionId);
+  let infoPrefix: Uint8Array;
+  let inputKey = shared;
+  if (hybrid) {
+    const transcript = concatBytes(sessionBytes, senderPub, receiverPub, hybrid.kemPublic, hybrid.ciphertext);
+    const digest = await crypto.subtle.digest("SHA-256", transcript);
+    infoPrefix = concatBytes(encoder.encode("sp2p-pqc1"), new Uint8Array(digest));
+    inputKey = concatBytes(shared, hybrid.secret);
+  } else {
+    infoPrefix = concatBytes(encoder.encode("sp2p-v1"), sessionBytes, senderPub, receiverPub);
+  }
 
-  // Build info prefix for transcript binding:
-  // "sp2p-v1" || sessionId || senderPub || receiverPub
-  const versionTag = new TextEncoder().encode("sp2p-v1");
-  const sessionBytes = new TextEncoder().encode(sessionId);
-  const infoPrefix = new Uint8Array(versionTag.length + sessionBytes.length + senderPub.length + receiverPub.length);
-  infoPrefix.set(versionTag, 0);
-  infoPrefix.set(sessionBytes, versionTag.length);
-  infoPrefix.set(senderPub, versionTag.length + sessionBytes.length);
-  infoPrefix.set(receiverPub, versionTag.length + sessionBytes.length + senderPub.length);
+  const prkKey = await crypto.subtle.importKey(
+    "raw", bufferSource(seed), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  const prkBuf = await crypto.subtle.sign("HMAC", prkKey, inputKey);
+  inputKey.fill(0);
+  shared.fill(0);
+  const prk = new Uint8Array(prkBuf);
 
   // Derive directional keys and confirmation key.
   const s2r = await hkdfExpand(prk, infoPrefix, "sender-to-receiver", 32);
@@ -350,6 +430,28 @@ export function generateSeed(): { encoded: string; raw: Uint8Array } {
   const raw = crypto.getRandomValues(new Uint8Array(16));
   const encoded = base62Encode(raw);
   return { encoded, raw };
+}
+
+export function generateTransferSeed(legacy: boolean): { encoded: string; raw: Uint8Array } {
+  if (legacy) return generateSeed();
+  const raw = crypto.getRandomValues(new Uint8Array(32));
+  return { encoded: HYBRID_SEED_PREFIX + base62Encode(raw), raw };
+}
+
+export function decodeTransferSeed(encoded: string): Uint8Array {
+  if (!encoded.startsWith(HYBRID_SEED_PREFIX)) {
+    if (encoded.includes(".")) throw new Error("Unsupported transfer code crypto version. Update SP2P.");
+    return decodeSeed(encoded);
+  }
+  const seed = encoded.slice(HYBRID_SEED_PREFIX.length);
+  if (seed.length < 1 || seed.length > 43) throw new Error("Invalid hybrid seed length");
+  const raw = base62Decode(seed, 32);
+  if (base62Encode(raw) !== seed) throw new Error("Invalid hybrid seed encoding");
+  return raw;
+}
+
+export function usesHybrid(seed: Uint8Array): boolean {
+  return seed.length === 32;
 }
 
 export function decodeSeed(encoded: string): Uint8Array {

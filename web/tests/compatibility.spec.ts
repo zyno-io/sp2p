@@ -58,7 +58,7 @@ for (const [oldCLI,oldBrowser,oldProtocol] of [[false,false,3],[true,false,2],[f
 
     const protocol = oldCLI || oldBrowser ? oldProtocol : 3;
 
-    test("browser sends automatically beyond a v3 credit window", async ({page,cliBin,wsUrl}) => {
+    test("browser sends beyond a v3 credit window", async ({page,cliBin,wsUrl}) => {
       const dest = mkdtempSync(join(tmpdir(),"sp2p-legacy-browser-"));
       const content = Buffer.alloc(5*1024*1024,65);
       if (oldBrowser) await serveLegacyBrowser(page, oldWeb!);
@@ -68,6 +68,7 @@ for (const [oldCLI,oldBrowser,oldProtocol] of [[false,false,3],[true,false,2],[f
         await expect(page.locator(".legacy-protocol")).toHaveCount(0);
         await expect(page.locator(".legacy-warning")).toBeHidden();
       }
+      if (oldCLI) await page.locator(".legacy-crypto").check();
       await page.locator(".file-input").setInputFiles({name:"legacy.bin",mimeType:"application/octet-stream",buffer:content});
       await expect(page.locator(".share-url")).toBeVisible();
       if (!oldBrowser) {
@@ -96,11 +97,12 @@ for (const [oldCLI,oldBrowser,oldProtocol] of [[false,false,3],[true,false,2],[f
       } finally { cli.kill(); }
     });
 
-    test("browser receives on the first attempt without version selection", async ({page,cliBin,wsUrl}) => {
+    test("browser receives on the first attempt", async ({page,cliBin,wsUrl}) => {
       const src = join(mkdtempSync(join(tmpdir(),"sp2p-legacy-cli-")),"legacy.bin");
       const content = Buffer.alloc(5*1024*1024,66);
       writeFileSync(src,content);
       const args = ["send","-format","json","-server",wsUrl,"-compress","3"];
+      if (oldBrowser) args.push("-legacy-crypto");
       args.push(src);
       const cli = spawn(oldCLI ? oldBinary! : cliBin,args);
       let output = "", pending = "";
@@ -217,7 +219,7 @@ isolatedServerTest.describe("previous release", () => {
 
   isolatedServerTest("new browser sender interoperates with previous-release CLI receiver", async ({ page, wsUrl }) => {
     const counts = observeConnections(page);
-    const code = await chooseFile(page, large, "prev-release.bin");
+    const code = await chooseFile(page, large, "prev-release.bin", true);
     const dest = temporaryDirectory("sp2p-prev-recv-");
     const child = spawn(prevBinary!, ["receive", "-format", "json", "-server", wsUrl, "-transport", "webrtc", "-output", dest, code]);
     const cli = watchCLI(child);
@@ -274,7 +276,7 @@ isolatedServerTest.describe("previous release", () => {
     writeFileSync(src, large);
     await serveLegacyBrowser(page, prevWebDir!);
     await receiveToDisk(page);
-    const child = spawn(cliBin, ["send", "-format", "json", "-server", wsUrl, "-transport", "webrtc", "-compress", "0", src]);
+    const child = spawn(cliBin, ["send", "-legacy-crypto", "-format", "json", "-server", wsUrl, "-transport", "webrtc", "-compress", "0", src]);
     const cli = watchCLI(child);
     try {
       const code = await cli.code;
@@ -300,7 +302,7 @@ isolatedServerTest.describe("previous release", () => {
       { // new browser -> previous-release browser
         const newCounts = observeConnections(newPage), prevCounts = observeConnections(prevPage);
         await receiveToDisk(prevPage);
-        const code = await chooseFile(newPage, large, "prev-release-a.bin");
+        const code = await chooseFile(newPage, large, "prev-release-a.bin", true);
         await prevPage.goto(`/r#${code}`);
         await assertBundleIdentity(prevPage, prevWebDir!);
         await prevPage.locator(".confirm-btn").click();

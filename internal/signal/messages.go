@@ -5,8 +5,8 @@ package signal
 import "encoding/json"
 
 // This is the stable SIGNALING envelope version, not the P2P transfer version.
-// Peers negotiate transfer v2/v3 through their transcript-bound public keys,
-// transparently to old and new signaling servers.
+// Peers negotiate transfer v2/v3 through their transcript-bound public keys.
+// Both the classical and hybrid key exchanges use the same relay envelope.
 const ProtocolVersion = 2
 const MinProtocolVersion = 2
 
@@ -103,8 +103,11 @@ type Candidate struct {
 	SDPMLineIndex uint16 `json:"sdpMLineIndex"`
 }
 
-// CryptoExchange carries a DH public key for the key exchange.
+// CryptoExchange carries the public parameters for the key exchange.
 type CryptoExchange struct {
+	// MLKEM768 is the receiver's encapsulation key or the sender's ciphertext
+	// for a hybrid link. The signaling server forwards it as opaque data.
+	MLKEM768      []byte `json:"mlkem768,omitempty"`
 	PublicKey     []byte `json:"publicKey"`               // 32-byte X25519 public key
 	ParallelTCPV3 bool   `json:"parallelTCPv3,omitempty"` // v3-only capability; old peers must not start parallel negotiation
 	// An optimization hint only. Activation requires encrypted negotiation and

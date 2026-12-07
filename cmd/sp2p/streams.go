@@ -18,22 +18,27 @@ import (
 
 type streamFlags struct {
 	server, transport, format, events, status *string
-	relay, verbose                            *bool
+	legacyCrypto, relay, verbose              *bool
 }
 
-func addStreamFlags(fs *flag.FlagSet, cfg config.Config, serverURL string) streamFlags {
+func addStreamFlags(fs *flag.FlagSet, cfg config.Config, serverURL string, create bool) streamFlags {
+	var legacyCrypto bool
+	if create {
+		fs.BoolVar(&legacyCrypto, "legacy-crypto", false, "use classical encryption for an older peer")
+	}
 	transport := cfg.Transport
 	if transport == "" {
 		transport = "auto"
 	}
 	return streamFlags{
-		server:    fs.String("server", serverURL, "signaling server URL (env: SP2P_SERVER)"),
-		transport: fs.String("transport", transport, "connection method: auto, tcp, webrtc"),
-		format:    fs.String("format", "human", "output format: human or json"),
-		events:    fs.String("event-output", "stdout", "JSON events: stdout or stderr (stdio requires stderr)"),
-		status:    fs.String("status-file", "", "private JSON status snapshot (requires -format json)"),
-		relay:     fs.Bool("allow-relay", cfg.AllowRelay, "allow encrypted TURN relay without prompting"),
-		verbose:   fs.Bool("v", cfg.Verbose, "verbose diagnostic output"),
+		legacyCrypto: &legacyCrypto,
+		server:       fs.String("server", serverURL, "signaling server URL (env: SP2P_SERVER)"),
+		transport:    fs.String("transport", transport, "connection method: auto, tcp, webrtc"),
+		format:       fs.String("format", "human", "output format: human or json"),
+		events:       fs.String("event-output", "stdout", "JSON events: stdout or stderr (stdio requires stderr)"),
+		status:       fs.String("status-file", "", "private JSON status snapshot (requires -format json)"),
+		relay:        fs.Bool("allow-relay", cfg.AllowRelay, "allow encrypted TURN relay without prompting"),
+		verbose:      fs.Bool("v", cfg.Verbose, "verbose diagnostic output"),
 	}
 }
 
@@ -47,7 +52,7 @@ func (f streamFlags) config(stdio bool) (cli.StreamConfig, error) {
 		return cli.StreamConfig{Output: output}, err
 	}
 	return cli.StreamConfig{ServerURL: deriveWSURL(*f.server), Transport: transport,
-		ClientVersion: version, RelayOK: *f.relay, Verbose: *f.verbose, Output: output}, nil
+		ClientVersion: version, LegacyCrypto: *f.legacyCrypto, RelayOK: *f.relay, Verbose: *f.verbose, Output: output}, nil
 }
 
 func newStreamFlagSet(name string, args []string, usage string) (*flag.FlagSet, func()) {
@@ -112,7 +117,7 @@ func runTunnel(ctx context.Context, cfg config.Config, serverURL string) error {
 	}
 	args := os.Args[3:]
 	fs, onHelp := newStreamFlagSet("tunnel "+role, args, "Usage: sp2p tunnel "+role+" [flags] [CODE]\nOne connection per code; stdout is payload with --stdio.")
-	f := addStreamFlags(fs, cfg, serverURL)
+	f := addStreamFlags(fs, cfg, serverURL, role == "serve")
 	to := fs.String("to", "", "provider's fixed target: tcp://HOST:PORT or unix:///PATH")
 	listen := fs.String("listen", "", "local listener: tcp://HOST:PORT or unix:///PATH")
 	stdio := fs.Bool("stdio", false, "bridge stdin/stdout instead of a socket")
@@ -168,7 +173,7 @@ func runRsync(ctx context.Context, cfg config.Config, serverURL string) error {
 		commandUsage += " CODE"
 	}
 	fs, onHelp := newStreamFlagSet("rsync "+role, options, "Usage: "+commandUsage+" DIRECTORY\n   or: "+commandUsage+" -- RSYNC_ARGS\nOnly recv takes CODE; send always creates it. Uses installed rsync, including macOS's built-in rsync.")
-	f := addStreamFlags(fs, cfg, serverURL)
+	f := addStreamFlags(fs, cfg, serverURL, role == "send")
 	binary := fs.String("rsync-binary", "rsync", "path to the installed rsync executable")
 	allowDelete := fs.Bool("allow-delete", false, "allow deletion within a receiver's shared directory")
 	if err := fs.Parse(reorderArgs(fs, options)); err != nil {

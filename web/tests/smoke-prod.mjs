@@ -96,10 +96,10 @@ const MiB = 1024 * 1024;
 const CLI_FILE_SIZE = 64 * MiB; // web/src/webrtc-parallel.ts PARALLEL_MIN_BYTES / internal/flow parallelMinFileSize
 const BROWSER_FILE_SIZE = 8 * MiB;
 // internal/server/session.go's 8-char session-ID alphabet (23456789abcdefghjkmnpqrstuvwxyz,
-// i.e. digits 2-9 and a-z minus i/l/o) plus internal/crypto/seed.go's base62 seed (1-22 chars
-// for a 128-bit value). FormatCode joins them with "-".
-const CODE_RE = /^([2-9a-hjkmnp-z]{8})-([0-9A-Za-z]{1,22})$/;
-const CODE_SCAN = /[2-9a-hjkmnp-z]{8}-[0-9A-Za-z]+/g;
+// i.e. digits 2-9 and a-z minus i/l/o) and either the hybrid or legacy seed.
+// FormatCode joins them with "-".
+const CODE_RE = /^([2-9a-hjkmnp-z]{8})-(pqc1\.[0-9A-Za-z]{1,43}|[0-9A-Za-z]{1,22})$/;
+const CODE_SCAN = /[2-9a-hjkmnp-z]{8}-(?:pqc1\.)?[0-9A-Za-z]+/g;
 const FRAGMENT_SCAN = /#[^\s"'<>)\]]*/g;
 const inCI = process.env.GITHUB_ACTIONS === "true";
 
@@ -536,7 +536,7 @@ async function scenario2(sourcePath, expectedHash) {
       protect(code);
       if (url.origin !== ORIGIN || url.pathname !== "/r" || !CODE_RE.test(code)) throw new Error("sender share URL has an unexpected shape");
       const [, sessionId, seed] = CODE_RE.exec(code);
-      protect(sessionId, seed);
+      protect(sessionId, seed, seed.startsWith("pqc1.") ? seed.slice(5) : null);
 
       await receiver.page.goto(`${ORIGIN}/r#${code}`, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(e => { throw new Error(`receiver page did not load: ${describe(e)}`); });
       await receiver.page.locator(".confirm-btn").click({ timeout: 30_000 });

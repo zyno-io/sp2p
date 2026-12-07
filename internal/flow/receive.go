@@ -53,7 +53,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		h.OnError("Invalid transfer code — check that you copied it correctly")
 		return nil, err
 	}
-	seedRaw, err := crypto.DecodeSeed(seedEncoded)
+	seedRaw, err := crypto.DecodeTransferSeed(seedEncoded)
 	if err != nil {
 		h.OnError("Invalid transfer code — check that you copied it correctly")
 		return nil, err
@@ -84,7 +84,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 
 	// Generate key pair and send immediately.
 	h.OnVerbose("generating X25519 key pair")
-	kp, err := crypto.GenerateTransferKeyPair()
+	kp, err := crypto.GenerateTransferReceiver(seedRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +96,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	// enter parallel TCP negotiation. WebRTC has a separate optional hint.
 	if err := sigClient.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{
 		PublicKey:      kp.Public,
+		MLKEM768:       kp.KEMPublic,
 		ParallelTCPV3:  cfg.Parallel != 1,
 		ParallelWebRTC: cfg.Parallel != 1,
 	}); err != nil {
@@ -103,6 +104,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	}
 
 	// Wait for sender's public key and Welcome.
+	var senderExchange signal.CryptoExchange
 	var senderPub []byte
 	var senderPreferTCP bool
 	var senderParallelTCP bool
@@ -129,14 +131,16 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 					h.OnVerbose(fmt.Sprintf("received welcome: %d ICE servers, TURN available: %v, peer: %s", len(iceServers), turnAvailable, peerClientType))
 				}
 			case signal.TypeCrypto:
-				var ce signal.CryptoExchange
-				if err := env.ParsePayload(&ce); err != nil {
+				if err := env.ParsePayload(&senderExchange); err != nil {
 					return nil, fmt.Errorf("parsing crypto: %w", err)
 				}
-				senderPub = ce.PublicKey
-				senderPreferTCP = ce.PreferTCP
-				senderParallelTCP = ce.ParallelTCPV3
-				senderParallelWebRTC = ce.ParallelWebRTC
+				if len(senderExchange.PublicKey) != crypto.KeySize {
+					return nil, fmt.Errorf("invalid sender public key")
+				}
+				senderPub = senderExchange.PublicKey
+				senderPreferTCP = senderExchange.PreferTCP
+				senderParallelTCP = senderExchange.ParallelTCPV3
+				senderParallelWebRTC = senderExchange.ParallelWebRTC
 			case signal.TypePeerLeft:
 				h.OnError("Sender disconnected")
 				return nil, fmt.Errorf("peer disconnected")
@@ -167,10 +171,9 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		return nil, err
 	}
 	h.OnVerbose("public keys exchanged, deriving session keys")
-	keys, err := crypto.DeriveKeys(kp.Private, senderPub, seedRaw, sessionID, senderPub, kp.Public)
+	keys, err := kp.DeriveKeys(senderPub, senderExchange.MLKEM768, seedRaw, sessionID)
 	if err != nil {
-		h.OnError("Encryption handshake failed")
-		return nil, err
+		return nil, fmt.Errorf("encryption handshake failed: %w", err)
 	}
 	h.OnVerifyCode(keys.VerifyCode)
 
@@ -267,6 +270,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	}
 	h.OnVerbose("key confirmation successful")
 	reportProtocol(protocol, h)
+	reportHybridSuite(seedRaw, h)
 
 	// Encrypted stream (receiver writes with k_r2s, reads with k_s2r).
 	h.OnVerbose("establishing encrypted stream")
@@ -283,24 +287,19 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	canParallel := protocol == 3 && senderParallelTCP && estResult.TCPResult != nil && cfg.Parallel != 1
 	if canParallel {
 		h.OnVerbose("negotiating parallel TCP connections")
-		sharedSecret, ssErr := crypto.ComputeSharedSecret(kp.Private, senderPub)
-		if ssErr != nil {
-			return nil, fmt.Errorf("parallel shared secret: %w", ssErr)
+		pfrw, pd, negErr := negotiateReceiver(ctx, encStream, p2pConn, estResult.TCPResult,
+			keys.ParallelRoot, seedRaw, cfg.Parallel,
+			sessionID, senderPub, kp.Public,
+			func(msg string) { h.OnVerbose(msg) })
+		if negErr != nil {
+			return nil, fmt.Errorf("parallel negotiation failed: %w", negErr)
 		} else {
-			pfrw, pd, negErr := negotiateReceiver(ctx, encStream, p2pConn, estResult.TCPResult,
-				sharedSecret, seedRaw, cfg.Parallel,
-				sessionID, senderPub, kp.Public,
-				func(msg string) { h.OnVerbose(msg) })
-			if negErr != nil {
-				return nil, fmt.Errorf("parallel negotiation failed: %w", negErr)
-			} else {
-				frw = pfrw
-				deadliner = pd
-				if ms, ok := pfrw.(*transfer.MultiStream); ok {
-					multiStream = ms
-					h.OnParallelStreams(ms.StreamCount())
-					defer ms.Close()
-				}
+			frw = pfrw
+			deadliner = pd
+			if ms, ok := pfrw.(*transfer.MultiStream); ok {
+				multiStream = ms
+				h.OnParallelStreams(ms.StreamCount())
+				defer ms.Close()
 			}
 		}
 	}

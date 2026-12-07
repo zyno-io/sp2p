@@ -161,6 +161,9 @@ func TestE2E_ProtocolCompatibility(t *testing.T) {
 							ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 							defer cancel()
 							sendArgs := []string{"send", "-format", "json", "-server", url, "-transport", transport, "-compress", fmt.Sprint(compression)}
+							if peers.sender == current && peers.receiver != current {
+								sendArgs = append(sendArgs, "-legacy-crypto")
+							}
 							// Exercise forced parallel requests too: mixed peers must
 							// still connect automatically using a single TCP stream.
 							if transport == "tcp" && compression == 9 && !peers.senderOld {
@@ -283,7 +286,7 @@ func TestE2E_ProtocolCompatibility(t *testing.T) {
 			url := startSignalServer(t)
 			want := min(6, caps.WebRTCLanes)
 			senderStreams, receiverStreams := runWebRTCLaneCase(t, url, current, prevBinary,
-				[]string{"-parallel", "6"}, prevMax, small, "lane6.bin")
+				[]string{"-legacy-crypto", "-parallel", "6"}, prevMax, small, "lane6.bin")
 			if senderStreams != want || receiverStreams != want {
 				t.Fatalf("expected %d negotiated lanes new->prev, got sender=%d receiver=%d", want, senderStreams, receiverStreams)
 			}
@@ -299,7 +302,7 @@ func TestE2E_ProtocolCompatibility(t *testing.T) {
 		})
 		t.Run("new-prev/auto-64MiB", func(t *testing.T) {
 			url := startSignalServer(t)
-			senderStreams, receiverStreams := runWebRTCLaneCase(t, url, current, prevBinary, nil, nil, large, "lane-auto.bin")
+			senderStreams, receiverStreams := runWebRTCLaneCase(t, url, current, prevBinary, []string{"-legacy-crypto"}, nil, large, "lane-auto.bin")
 			if senderStreams != caps.WebRTCLanes || receiverStreams != caps.WebRTCLanes {
 				t.Fatalf("expected %d negotiated lanes new->prev, got sender=%d receiver=%d", caps.WebRTCLanes, senderStreams, receiverStreams)
 			}

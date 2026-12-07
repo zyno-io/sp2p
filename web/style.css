@@ -363,6 +363,13 @@ body:has(.steps:not(.hidden)) .tm-pkt { animation: none; }
 }
 .transfer-panel > * + * { margin-top: 1.1rem; }
 
+.crypto-compatibility {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.875rem;
+}
+
 .drop-zone {
   position: relative;
   border-radius: 22px;

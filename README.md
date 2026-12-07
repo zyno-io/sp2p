@@ -36,14 +36,14 @@ Secure peer-to-peer data transfer. End-to-end encrypted. Send files, folders, an
 curl -f https://sp2p.io | sh -s photo.jpg
 
 # Receiver (or just open the link the sender got)
-curl -f https://sp2p.io/r | sh -s SESSION_ID-SEED
+curl -f https://sp2p.io/r | sh -s CODE
 ```
 
 **With the CLI installed:**
 
 ```bash
 sp2p send photo.jpg          # prints a transfer code
-sp2p receive SESSION_ID-SEED
+sp2p receive CODE
 ```
 
 The one-line commands download a temporary copy of the CLI, verify its checksum, run the transfer, and clean up. Details are in [One-shot bootstrap scripts](#one-shot-bootstrap-scripts).
@@ -316,7 +316,7 @@ Every transfer command (`send`, `receive`, `rsync`, `tunnel`) accepts `-format j
 
 ```bash
 sp2p send -format json report.pdf
-sp2p receive -format json SESSION-SEED
+sp2p receive -format json CODE
 ```
 
 The essentials:
@@ -332,14 +332,13 @@ The complete event contract, with examples for every mode, is in the [agent guid
 
 ### Protocol compatibility and staged upgrades
 
-Clients and servers upgrade independently, and no version flag or coordinated rollout is needed:
+New sessions use hybrid X25519 + ML-KEM-768. The `pqc1.` prefix on the secret portion of the link requires both peers to support the hybrid key exchange. Existing signaling servers relay both suites with signaling version 2.
 
-- Two updated peers use transfer protocol v3. A transfer that involves a 0.4.0 peer uses v2. Both work through a 0.4.0 or 0.5.0 signaling server.
-- Capability markers are bound to the key-exchange transcript, so tampering with them fails authentication instead of quietly downgrading updated peers. Connection errors never trigger a retry at a lower version.
-- A legacy (v2) transfer shows an informational warning (a `warning` event in JSON mode), disables parallel connections, and lacks v3's candidate authentication and receive credits. Updated peers keep their local decoding, quota, and output protections but cannot fix an old peer. Upgrade the older side for the full guarantees.
-- In JSON mode a `protocol` event reports the negotiated version once it is authenticated; later events and status snapshots include it.
+An updated receiver accepts an older sender's unversioned link. To send to an older receiver, create a fresh link with `-legacy-crypto` on `send`, `rsync send`, or `tunnel serve`. In the browser sender, select **Use classical encryption for an older receiver** before choosing files. A failed hybrid handshake never retries with classical keys.
 
-The negotiation design is described in [docs/security-performance-implementation.md](docs/security-performance-implementation.md#transitional-protocol-compatibility).
+Hybrid sessions use transfer v3. For a classical link, the peers still negotiate transfer v3 or v2 through the authenticated X25519 markers. V2 omits authenticated candidate selection, receive credits, and parallel connections. The JSON `protocol` event continues to report the authenticated transfer framing version. Verbose logs report the authenticated key-exchange suite separately.
+
+Update both client types before sharing hybrid links across browser and CLI. For zero-install receive commands, publish a hybrid-capable CLI release before serving the updated browser sender. See [the protocol design](docs/security-performance-implementation.md#hybrid-key-exchange).
 
 ### Environment Variables
 
@@ -524,10 +523,10 @@ Sender                    Server                   Receiver
   |                         |   and shows preview]    |
   |<---- peer-joined -------|-------> welcome ------->|
   |                         |                         |
-  |------- crypto --------->|-------> crypto -------->|
   |<------ crypto ----------|<------- crypto ---------|
-  |   [X25519 key exchange; sender includes           |
-  |    PreferTCP hint for large transfers]             |
+  |------- crypto --------->|-------> crypto -------->|
+  |   [X25519 + ML-KEM-768 key exchange and            |
+  |    optional transport hints]                      |
   |                         |                         |
   |============ P2P connection (race) ================|
   |  WebRTC / Symmetric TCP — first wins              |
@@ -599,24 +598,11 @@ The transfer uses a framed binary protocol over the encrypted stream:
 
 ### Key Exchange
 
-1. Both peers generate ephemeral **X25519** key pairs
-2. Public keys are exchanged over the signaling server
-3. Each peer computes a shared secret via X25519 Diffie-Hellman
-4. **HKDF** (SHA-256) derives four keys from the shared secret, using the encryption seed as salt:
-   - `k_s2r`: sender-to-receiver data key
-   - `k_r2s`: receiver-to-sender data key
-   - `k_confirm`: key confirmation MAC key
-   - `verify`: visual verification code (8 hex chars, displayed in the web UI)
-5. The HKDF info string binds keys to the session: `"sp2p-v1" || session_id || sender_pub || receiver_pub`
+Both peers generate ephemeral X25519 keys. The receiver also sends a fresh ML-KEM-768 encapsulation key. The sender responds with its X25519 key and the ML-KEM ciphertext. HKDF-SHA-256 combines both secrets using the link seed and binds the session ID, both X25519 keys, the ML-KEM encapsulation key, and the ciphertext. It derives directional AES-256-GCM keys, a confirmation key, and the visual verification code. Parallel connections also derive keys from the hybrid exchange. The peers prove possession of the derived keys before sending application data.
 
 ### Transfer Code
 
-The transfer code has the format `SESSION_ID-SEED` where:
-
-- **Session ID** identifies the signaling session on the server
-- **Seed** is a 128-bit random value (base62-encoded) used as the HKDF salt
-
-Both components are required to derive encryption keys. The server only knows the session ID, not the seed, so a compromised signaling service alone cannot decrypt transfers between independently trusted clients. A compromised web or bootstrap host can instead deliver malicious client code; see the [trust model](#trust-model) below.
+New transfers use `SESSION_ID-pqc1.SEED` with a 256-bit random base62 seed. Existing and explicitly classical transfers use `SESSION_ID-SEED` with a 128-bit seed. The server learns the session ID. The secret stays in the URL fragment or is passed directly to the receiving CLI. Both peers authenticate with possession of that secret. A compromised web or bootstrap host can deliver malicious client code. See the [trust model](#trust-model).
 
 ### Encrypted Metadata Preview
 

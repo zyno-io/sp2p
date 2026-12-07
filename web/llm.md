@@ -4,6 +4,8 @@
 
 The transfer code is a secret capability. Give it only to the intended peer, do not put it in public issue trackers or chat logs, and redact it from diagnostic output. The `send` side creates the code for file and rsync workflows; `tunnel serve` creates it for tunnels.
 
+Pass the code through as an opaque string. New codes include `pqc1.` and require both peers to support hybrid encryption. Use `-legacy-crypto` on the creating command if the receiver needs an older-format code.
+
 This guide belongs to the signaling server at `{{SP2P_SERVER_URL}}`. Pass that exact URL with `--server` on both peers so a self-hosted creator and joiner use the same server. SP2P accepts HTTP(S) URLs and derives the signaling WebSocket endpoint.
 
 Skill-aware agents can keep these rules loaded by installing the skill with `npx skills add {{SP2P_SERVER_URL}}`.

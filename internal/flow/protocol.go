@@ -5,6 +5,7 @@ package flow
 import (
 	"fmt"
 
+	"github.com/zyno-io/sp2p/internal/crypto"
 	"github.com/zyno-io/sp2p/internal/signal"
 )
 
@@ -28,5 +29,13 @@ func reportProtocol(version int, h Handler) {
 		} else {
 			h.OnVerbose(LegacyProtocolWarning)
 		}
+	}
+}
+
+func reportHybridSuite(seed []byte, h Handler) {
+	if crypto.UsesHybrid(seed) {
+		h.OnVerbose("authenticated hybrid key exchange: X25519 + ML-KEM-768")
+	} else {
+		h.OnVerbose("authenticated legacy key exchange: X25519")
 	}
 }

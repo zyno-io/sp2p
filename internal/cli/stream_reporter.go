@@ -18,7 +18,7 @@ import (
 // StreamConfig contains common options for CLI-only duplex applications.
 type StreamConfig struct {
 	ServerURL, Code, Transport, ClientVersion string
-	RelayOK, Verbose                          bool
+	LegacyCrypto, RelayOK, Verbose            bool
 	Output                                    OutputConfig
 }
 
