@@ -127,6 +127,13 @@ Filename to use when reading from stdin.
 .B \-allow\-relay
 Allow TURN relay connections without prompting.
 .TP
+.B \-legacy\-crypto
+Create an unversioned code with classical X25519 for an older receiver.
+Also available on
+.B sp2p rsync send
+and
+.BR "sp2p tunnel serve" .
+.TP
 .BI \-server " url"
 Signaling server URL.
 Give an https:// URL and the /ws path is added for you, or a full WebSocket
@@ -640,12 +647,19 @@ without contacting the server.
 The complete event contract with examples is published at
 .IR https://sp2p.io/llm .
 .SH PROTOCOL COMPATIBILITY
-Compatibility is automatic.
-Two updated peers use transfer protocol v3; a transfer with a 0.4.0 peer uses
-v2.
-Both work through either server version, and clients and servers can be
-upgraded independently.
-No version flag or browser checkbox is needed.
+New codes contain
+.B pqc1.
+and require hybrid X25519 with ML-KEM-768 on both peers.
+New receivers accept existing unversioned codes.
+Use
+.B \-legacy\-crypto
+on the creating side, or select the classical-encryption option in the
+browser sender, to share with an older receiver.
+The signaling server can relay either format.
+.PP
+Hybrid transfers use framing v3.
+On a classical link, both peers' public keys determine whether they use
+v3 or v2 framing.
 .PP
 Capability markers are bound to key derivation and confirmation, so tampering
 fails authentication instead of silently downgrading updated peers.

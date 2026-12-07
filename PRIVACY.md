@@ -14,7 +14,7 @@ If you run your own SP2P server, this policy doesn't apply to it. Whoever operat
 
 ## What we can't see
 
-**Your data.** Transfers are encrypted with keys that only the two peers derive, using X25519 and AES-256-GCM. The secret part of the transfer code never reaches the server. Share links keep it in the part of the URL that browsers don't send. When data goes through our TURN relay, the relay only carries ciphertext.
+**Your data.** Transfers are encrypted with keys that only the two peers derive, using hybrid X25519 and ML-KEM-768 to derive AES-256-GCM keys. Older links and explicitly classical transfers use X25519 alone. The secret part of the transfer code never reaches the server. Share links keep it in the part of the URL that browsers don't send. When data goes through our TURN relay, the relay only carries ciphertext.
 
 sp2p.io also serves the browser app and the one-shot bootstrap scripts, so this protection depends on that code being the published open-source code. See the [Trust Model](README.md#trust-model). For the strongest guarantee, install the CLI from a release you verify yourself.
 

@@ -6,6 +6,10 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+### Security
+
+- New file, tunnel, and rsync sessions use hybrid X25519 + ML-KEM-768 with 256-bit link secrets. Updated receivers still open older links. Use the sender's legacy crypto option for an older receiver.
+
 ### Fixed
 
 - `sp2p rsync` and `sp2p tunnel` no longer occasionally fail on both sides after a complete transfer with `success status before stream FIN completion` / `connection reset by peer` (often shown as `context canceled`). A peer could send its final status before acknowledging the other side's FIN; the acknowledgment now always goes first.

@@ -212,7 +212,7 @@ try {
   if (received.size !== size || received.sha256 !== expectedHash) throw new Error("Persisted file hash mismatch");
   await emit({ event: "verified", elapsed, mbPerSecond: size / elapsed / 1e6, ...received });
 } catch (error) {
-  const message = String(error.message).replace(/#[A-Za-z0-9_-]+/g, "#[redacted]");
+  const message = String(error.message).replace(/#[A-Za-z0-9_.-]+/g, "#[redacted]");
   await emit({ event: "failure", message });
   process.exitCode = 1;
 } finally {

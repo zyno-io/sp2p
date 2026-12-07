@@ -201,7 +201,7 @@ test("CLI sender → browser receiver transfers a file", async ({
   // chunk received up to that point, not just what arrived before the code.
   const stderrChunks: string[] = [];
   const code = await new Promise<string>((resolve, reject) => {
-    const codeRe = /sp2p receive ([A-Za-z0-9-]+)/;
+    const codeRe = /sp2p receive ([A-Za-z0-9.-]+)/;
     let output = "";
     const timer = setTimeout(() => {
       sender.kill();
@@ -276,7 +276,7 @@ test("CLI sender offer that arrives before the browser listens is still answered
   });
   const stderrChunks: string[] = [];
   const code = await new Promise<string>((resolve, reject) => {
-    const codeRe = /sp2p receive ([A-Za-z0-9-]+)/;
+    const codeRe = /sp2p receive ([A-Za-z0-9.-]+)/;
     let output = "";
     const timer = setTimeout(() => { sender.kill(); reject(new Error("Timeout waiting for code.")); }, 15_000);
     sender.stderr?.on("data", (chunk: Buffer) => {

@@ -24,7 +24,7 @@ import (
 
 // codePattern matches the transfer code printed by the sender.
 // Session ID: 8 chars from the unambiguous alphabet, followed by - and base62 seed.
-var codePattern = regexp.MustCompile(`[23456789a-hj-np-z]{8}-[0-9A-Za-z]+`)
+var codePattern = regexp.MustCompile(`[23456789a-hj-np-z]{8}-(?:pqc1\.)?[0-9A-Za-z]+`)
 
 // buildBinary builds the sp2p CLI binary and returns its path.
 func buildBinary(t *testing.T) string {

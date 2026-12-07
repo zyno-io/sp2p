@@ -388,8 +388,9 @@ export async function verifyReceiverSink(page: Page, browserName: string, expect
 // transfer code from its share URL. Split out from chooseFile below so a
 // caller with a large file already generated on disk (large.spec.ts) never
 // needs to hold its content in a Buffer to select it.
-export async function chooseFileAtPath(page: Page, path: string): Promise<string> {
+export async function chooseFileAtPath(page: Page, path: string, legacyCrypto = false): Promise<string> {
   await page.goto("/");
+  if (legacyCrypto) await page.locator(".legacy-crypto").check();
   await page.locator(".file-input").setInputFiles(path);
   await expect(page.locator(".share-url")).toBeVisible();
   const url = await page.locator(".share-url").textContent();
@@ -398,10 +399,10 @@ export async function chooseFileAtPath(page: Page, path: string): Promise<string
 
 // Selects a file on the sender page and returns the transfer code from its
 // share URL.
-export async function chooseFile(page: Page, data: Buffer, filename: string): Promise<string> {
+export async function chooseFile(page: Page, data: Buffer, filename: string, legacyCrypto = false): Promise<string> {
   const path = join(temporaryDirectory("sp2p-webrtc-test-"), filename);
   writeFileSync(path, data);
-  return chooseFileAtPath(page, path);
+  return chooseFileAtPath(page, path, legacyCrypto);
 }
 
 // Clicks the receiver's confirmation button if one is shown; some flows skip

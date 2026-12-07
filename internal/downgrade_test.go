@@ -20,7 +20,13 @@ import (
 )
 
 func TestE2E_StrippedCapabilitiesFailBeforeTransfer(t *testing.T) {
-	testSignalingTamper(t, false, false)
+	testSignalingTamper(t, true, "", false, false)
+}
+
+func TestE2E_StrippedHybridFieldsFailBeforeTransfer(t *testing.T) {
+	for _, role := range []string{"sender", "receiver"} {
+		t.Run(role, func(t *testing.T) { testSignalingTamper(t, false, role, false, false) })
+	}
 }
 
 func TestE2E_ClientTypeCannotDisableCandidateAuthentication(t *testing.T) {
@@ -28,11 +34,11 @@ func TestE2E_ClientTypeCannotDisableCandidateAuthentication(t *testing.T) {
 		name             string
 		sender, receiver bool
 	}{{"sender", true, false}, {"receiver", false, true}, {"both", true, true}} {
-		t.Run(tc.name, func(t *testing.T) { testSignalingTamper(t, tc.sender, tc.receiver) })
+		t.Run(tc.name, func(t *testing.T) { testSignalingTamper(t, false, "", tc.sender, tc.receiver) })
 	}
 }
 
-func testSignalingTamper(t *testing.T, spoofSender, spoofReceiver bool) {
+func testSignalingTamper(t *testing.T, stripMarkers bool, stripHybridRole string, spoofSender, spoofReceiver bool) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping protocol e2e in short mode")
@@ -42,9 +48,7 @@ func testSignalingTamper(t *testing.T, spoofSender, spoofReceiver bool) {
 	upstreamURL := startSignalServer(t)
 	var stripped atomic.Int32
 	var spoofed atomic.Int32
-	stripMarkers := !spoofSender && !spoofReceiver
-	// Either strip the bound key markers (must fail authentication) or forge
-	// unbound client-type hints (must NOT disable v3 candidate authentication).
+	// Strip a key-exchange capability or forge an unauthenticated transport hint.
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		downstream, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -106,6 +110,7 @@ func testSignalingTamper(t *testing.T, spoofSender, spoofReceiver bool) {
 			}
 		}()
 		defer func() { cancel(); <-done }()
+		var role string
 		for {
 			kind, data, err := downstream.Read(ctx)
 			if err != nil {
@@ -116,17 +121,31 @@ func testSignalingTamper(t *testing.T, spoofSender, spoofReceiver bool) {
 				t.Error(err)
 				return
 			}
-			if stripMarkers && env.Type == signal.TypeCrypto {
+			switch env.Type {
+			case signal.TypeHello:
+				role = "sender"
+			case signal.TypeJoin:
+				role = "receiver"
+			}
+			if env.Type == signal.TypeCrypto && (stripMarkers || (stripHybridRole != "" && stripHybridRole == role)) {
 				var exchange signal.CryptoExchange
 				if err := env.ParsePayload(&exchange); err != nil {
 					t.Error(err)
 					return
 				}
-				if len(exchange.PublicKey) != 32 || exchange.PublicKey[31]&0x80 == 0 {
-					t.Error("missing capability to strip")
-					return
+				if stripMarkers {
+					if len(exchange.PublicKey) != 32 || exchange.PublicKey[31]&0x80 == 0 {
+						t.Error("missing capability to strip")
+						return
+					}
+					exchange.PublicKey[31] &^= 0x80
+				} else {
+					if len(exchange.MLKEM768) == 0 {
+						t.Error("missing ML-KEM field to strip")
+						return
+					}
+					exchange.MLKEM768 = nil
 				}
-				exchange.PublicKey[31] &^= 0x80
 				stripped.Add(1)
 				modified, err := signal.NewEnvelope(signal.TypeCrypto, exchange)
 				if err != nil {
@@ -157,7 +176,11 @@ func testSignalingTamper(t *testing.T, spoofSender, spoofReceiver bool) {
 	if stripMarkers {
 		transport = "tcp"
 	}
-	sender := exec.CommandContext(ctx, bin, "send", "-v", "-format", "json", "-server", url, "-transport", transport, src)
+	sendArgs := []string{"send", "-v", "-format", "json", "-server", url, "-transport", transport}
+	if stripMarkers {
+		sendArgs = append(sendArgs, "-legacy-crypto")
+	}
+	sender := exec.CommandContext(ctx, bin, append(sendArgs, src)...)
 	out := &compatibilityOutput{code: make(chan string, 1)}
 	sender.Stdout, sender.Stderr = out, out
 	if err := sender.Start(); err != nil {
@@ -181,7 +204,7 @@ func testSignalingTamper(t *testing.T, spoofSender, spoofReceiver bool) {
 	if ctx.Err() != nil {
 		t.Fatalf("tamper rejection timed out: %s\n%s", out.String(), recvOutput)
 	}
-	if !stripMarkers {
+	if !stripMarkers && stripHybridRole == "" {
 		wantSpoofed := int32(1)
 		if spoofSender && spoofReceiver {
 			wantSpoofed = 2
@@ -203,11 +226,22 @@ func testSignalingTamper(t *testing.T, spoofSender, spoofReceiver bool) {
 		}
 		return
 	}
-	if stripped.Load() != 2 || sendErr == nil || recvErr == nil {
+	wantStripped := int32(2)
+	if stripHybridRole != "" {
+		wantStripped = 1
+		output := out.String()
+		if stripHybridRole == "sender" {
+			output = string(recvOutput)
+		}
+		if !strings.Contains(output, "requires X25519 + ML-KEM-768") {
+			t.Fatalf("expected a hybrid-required error: %s", output)
+		}
+	}
+	if stripped.Load() != wantStripped || sendErr == nil || recvErr == nil {
 		t.Fatalf("tampered session accepted: stripped=%d sender=%v receiver=%v", stripped.Load(), sendErr, recvErr)
 	}
 	for _, output := range []string{out.String(), string(recvOutput)} {
-		if !strings.Contains(strings.ToLower(output), "key confirmation failed") {
+		if stripMarkers && !strings.Contains(strings.ToLower(output), "key confirmation failed") {
 			t.Fatalf("unexpected failure: %s", output)
 		}
 		for _, forbidden := range []string{`"event":"protocol"`, `"event":"warning"`, `"phase":"transferring"`} {

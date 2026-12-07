@@ -19,6 +19,9 @@ const (
 // Base62 alphabet for seed encoding.
 const base62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
+const hybridSeedPrefix = "pqc1."
+const hybridSeedBytes = 32
+
 var base62Big = big.NewInt(62)
 
 // GenerateSeed generates a cryptographically random 128-bit seed and returns it base62-encoded.
@@ -47,6 +50,49 @@ func DecodeSeed(encoded string) ([]byte, error) {
 		raw = padded
 	}
 	return raw, nil
+}
+
+// GenerateTransferSeed creates a link secret and selects the suite in the
+// fragment. A relay cannot change the suite by editing signaling messages.
+func GenerateTransferSeed(legacy bool) (string, []byte, error) {
+	if legacy {
+		return GenerateSeed()
+	}
+	raw := make([]byte, hybridSeedBytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", nil, fmt.Errorf("generating hybrid seed: %w", err)
+	}
+	return hybridSeedPrefix + base62Encode(raw), raw, nil
+}
+
+// DecodeTransferSeed accepts original links and the versioned hybrid suite.
+func DecodeTransferSeed(encoded string) ([]byte, error) {
+	seed, hybrid := strings.CutPrefix(encoded, hybridSeedPrefix)
+	if !hybrid {
+		if strings.Contains(encoded, ".") {
+			return nil, fmt.Errorf("unsupported transfer code crypto version; update SP2P")
+		}
+		return DecodeSeed(encoded)
+	}
+	// 256 bits need at most 43 base62 digits.
+	if len(seed) == 0 || len(seed) > 43 {
+		return nil, fmt.Errorf("invalid hybrid seed length")
+	}
+	raw, err := base62Decode(seed)
+	if err != nil {
+		return nil, fmt.Errorf("decoding hybrid seed: %w", err)
+	}
+	if len(raw) > hybridSeedBytes || base62Encode(raw) != seed {
+		return nil, fmt.Errorf("invalid hybrid seed encoding")
+	}
+	padded := make([]byte, hybridSeedBytes)
+	copy(padded[hybridSeedBytes-len(raw):], raw)
+	return padded, nil
+}
+
+// UsesHybrid reports the suite selected by a generated or decoded transfer seed.
+func UsesHybrid(seed []byte) bool {
+	return len(seed) == hybridSeedBytes
 }
 
 func base62Encode(data []byte) string {

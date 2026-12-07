@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-// Package peer establishes an authenticated v3 peer connection for stream
+// Package peer establishes an authenticated peer connection for stream
 // applications.  It deliberately has no file-transfer concepts: callers add
 // their own encrypted application protocol on Result.Frames.
 package peer
@@ -28,6 +28,7 @@ type Config struct {
 	ServerURL     string
 	Code          string
 	Create        bool
+	LegacyCrypto  bool
 	RelayOK       bool
 	ClientVersion string
 	Transport     string
@@ -119,7 +120,7 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 	var seedRaw []byte
 	var err error
 	if cfg.Create {
-		seedEncoded, seedRaw, err = crypto.GenerateSeed()
+		seedEncoded, seedRaw, err = crypto.GenerateTransferSeed(cfg.LegacyCrypto)
 		if err != nil {
 			return nil, fmt.Errorf("generating stream seed: %w", err)
 		}
@@ -128,7 +129,7 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parsing stream code: %w", err)
 		}
-		seedRaw, err = crypto.DecodeSeed(seedEncoded)
+		seedRaw, err = crypto.DecodeTransferSeed(seedEncoded)
 		if err != nil {
 			return nil, fmt.Errorf("decoding stream seed: %w", err)
 		}
@@ -172,31 +173,47 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 		}
 	}
 
-	kp, err := crypto.GenerateTransferKeyPair()
-	if err != nil {
-		return nil, fmt.Errorf("generating key pair: %w", err)
-	}
 	phase("key_exchange")
-
-	var peerPub []byte
-	var peerType string
-	if cfg.Create {
-		peerPub, peerType, err = creatorExchange(ctx, client, kp.Public)
-	} else {
-		peerPub, peerType, err = joinerExchange(ctx, client, kp.Public, welcome.PeerClientType)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if cfg.Create {
-		phase("peer_joined")
-	}
-
 	var senderPub, receiverPub []byte
+	var keys *crypto.DerivedKeys
+	peerType := welcome.PeerClientType
 	if cfg.Create {
-		senderPub, receiverPub = kp.Public, peerPub
+		kp, err := crypto.GenerateTransferKeyPair()
+		if err != nil {
+			return nil, err
+		}
+		exchange, joinedType, err := waitKeyExchange(ctx, client, peerType)
+		if err != nil {
+			return nil, err
+		}
+		peerType = joinedType
+		phase("peer_joined")
+		senderPub, receiverPub = kp.Public, exchange.PublicKey
+		var ciphertext []byte
+		keys, ciphertext, err = crypto.DeriveSenderKeys(kp, receiverPub, exchange.MLKEM768, seedRaw, sessionID)
+		if err != nil {
+			return nil, fmt.Errorf("deriving stream keys: %w", err)
+		}
+		if err := sendKeyExchange(ctx, client, senderPub, ciphertext); err != nil {
+			return nil, err
+		}
 	} else {
-		senderPub, receiverPub = peerPub, kp.Public
+		receiver, err := crypto.GenerateTransferReceiver(seedRaw)
+		if err != nil {
+			return nil, err
+		}
+		if err := sendKeyExchange(ctx, client, receiver.Public, receiver.KEMPublic); err != nil {
+			return nil, err
+		}
+		exchange, _, err := waitKeyExchange(ctx, client, peerType)
+		if err != nil {
+			return nil, err
+		}
+		senderPub, receiverPub = exchange.PublicKey, receiver.Public
+		keys, err = receiver.DeriveKeys(senderPub, exchange.MLKEM768, seedRaw, sessionID)
+		if err != nil {
+			return nil, fmt.Errorf("deriving stream keys: %w", err)
+		}
 	}
 	protocol, err := crypto.TransferProtocol(senderPub, receiverPub)
 	if err != nil {
@@ -204,10 +221,6 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 	}
 	if protocol != 3 {
 		return nil, fmt.Errorf("stream peer does not support authenticated protocol v3")
-	}
-	keys, err := crypto.DeriveKeys(kp.Private, peerPub, seedRaw, sessionID, senderPub, receiverPub)
-	if err != nil {
-		return nil, fmt.Errorf("deriving stream keys: %w", err)
 	}
 
 	// TURN credentials, even if present in Welcome, are never used for the
@@ -236,6 +249,11 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 	if err := crypto.SendConfirmation(ctx, result.Conn, keys, senderPub, receiverPub, cfg.Create); err != nil {
 		cleanup()
 		return nil, fmt.Errorf("confirming stream keys: %w", err)
+	}
+	if crypto.UsesHybrid(seedRaw) {
+		logf("authenticated hybrid key exchange: X25519 + ML-KEM-768")
+	} else {
+		logf("authenticated legacy key exchange: X25519")
 	}
 	var writeKey, readKey []byte
 	if cfg.Create {
@@ -274,72 +292,43 @@ func waitWelcome(ctx context.Context, client *signal.Client) (signal.Welcome, er
 	}
 }
 
-func creatorExchange(ctx context.Context, client *signal.Client, public []byte) ([]byte, string, error) {
-	var peerType string
+func sendKeyExchange(ctx context.Context, client *signal.Client, public, kem []byte) error {
+	if err := client.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{PublicKey: public, MLKEM768: kem}); err != nil {
+		return fmt.Errorf("sending key exchange: %w", err)
+	}
+	return nil
+}
+
+func waitKeyExchange(ctx context.Context, client *signal.Client, peerType string) (signal.CryptoExchange, string, error) {
 	for {
 		select {
 		case env := <-client.Incoming:
 			if env == nil {
-				return nil, "", fmt.Errorf("signaling connection lost")
+				return signal.CryptoExchange{}, "", fmt.Errorf("signaling connection lost")
 			}
 			switch env.Type {
 			case signal.TypePeerJoined:
 				var joined signal.PeerJoined
 				if err := env.ParsePayload(&joined); err != nil {
-					return nil, "", fmt.Errorf("parsing peer join: %w", err)
+					return signal.CryptoExchange{}, "", fmt.Errorf("parsing peer join: %w", err)
 				}
-				if err := client.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{PublicKey: public}); err != nil {
-					return nil, "", fmt.Errorf("sending public key: %w", err)
-				}
-				// Wait for the corresponding crypto exchange below.
 				peerType = joined.ClientType
 			case signal.TypeCrypto:
 				var exchange signal.CryptoExchange
 				if err := env.ParsePayload(&exchange); err != nil {
-					return nil, "", fmt.Errorf("parsing peer key: %w", err)
+					return signal.CryptoExchange{}, "", fmt.Errorf("parsing peer key: %w", err)
 				}
 				if len(exchange.PublicKey) != crypto.KeySize {
-					return nil, "", fmt.Errorf("invalid peer public key")
+					return signal.CryptoExchange{}, "", fmt.Errorf("invalid peer public key")
 				}
-				return exchange.PublicKey, peerType, nil
+				return exchange, peerType, nil
 			case signal.TypePeerLeft:
-				return nil, "", fmt.Errorf("peer disconnected")
+				return signal.CryptoExchange{}, "", fmt.Errorf("peer disconnected")
 			case signal.TypeError:
-				return nil, "", signalError(env)
+				return signal.CryptoExchange{}, "", signalError(env)
 			}
 		case <-ctx.Done():
-			return nil, "", ctx.Err()
-		}
-	}
-}
-
-func joinerExchange(ctx context.Context, client *signal.Client, public []byte, peerType string) ([]byte, string, error) {
-	if err := client.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{PublicKey: public}); err != nil {
-		return nil, "", fmt.Errorf("sending public key: %w", err)
-	}
-	for {
-		select {
-		case env := <-client.Incoming:
-			if env == nil {
-				return nil, "", fmt.Errorf("signaling connection lost")
-			}
-			switch env.Type {
-			case signal.TypeCrypto:
-				var exchange signal.CryptoExchange
-				if err := env.ParsePayload(&exchange); err != nil {
-					return nil, "", fmt.Errorf("parsing peer key: %w", err)
-				}
-				if len(exchange.PublicKey) != crypto.KeySize {
-					return nil, "", fmt.Errorf("invalid peer public key")
-				}
-				return exchange.PublicKey, peerType, nil
-			case signal.TypePeerLeft:
-				return nil, "", fmt.Errorf("peer disconnected")
-			case signal.TypeError:
-				return nil, "", signalError(env)
-			}
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
+			return signal.CryptoExchange{}, "", ctx.Err()
 		}
 	}
 }

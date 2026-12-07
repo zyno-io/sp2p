@@ -30,6 +30,7 @@ type KeyPair struct {
 type DerivedKeys struct {
 	SenderToReceiver []byte // k_s2r: sender→receiver data key
 	ReceiverToSender []byte // k_r2s: receiver→sender data key
+	ParallelRoot     []byte // root for additional TCP stream keys
 	Confirm          []byte // k_confirm: key confirmation MAC key
 	VerifyCode       string // 8 hex chars for optional visual verification
 }
@@ -81,36 +82,24 @@ func ComputeSharedSecret(myPrivate, theirPublic []byte) ([]byte, error) {
 //   - senderPub: sender's public key (for transcript binding)
 //   - receiverPub: receiver's public key (for transcript binding)
 func DeriveKeys(myPrivate, theirPublic, seed []byte, sessionID string, senderPub, receiverPub []byte) (*DerivedKeys, error) {
-	// Compute DH shared secret.
-	shared, err := curve25519.X25519(myPrivate, theirPublic)
+	shared, err := ComputeSharedSecret(myPrivate, theirPublic)
 	if err != nil {
-		return nil, fmt.Errorf("X25519 failed: %w", err)
+		return nil, err
 	}
-
-	// Validate: reject all-zero shared secret (low-order point attack).
-	allZero := true
-	for _, b := range shared {
-		if b != 0 {
-			allZero = false
-			break
-		}
-	}
-	if allZero {
-		return nil, fmt.Errorf("invalid DH shared secret (low-order point)")
-	}
-
-	// HKDF-Extract: prk = HKDF-Extract(salt=seed, ikm=shared)
-	prk := hkdf.Extract(sha256.New, shared, seed)
-
-	// Build info prefix for transcript binding:
-	// "sp2p-v1" || session_id || sender_pubkey || receiver_pubkey
-	infoPrefix := make([]byte, 0, 7+len(sessionID)+len(senderPub)+len(receiverPub))
-	infoPrefix = append(infoPrefix, "sp2p-v1"...)
-	infoPrefix = append(infoPrefix, []byte(sessionID)...)
+	infoPrefix := []byte("sp2p-v1" + sessionID)
 	infoPrefix = append(infoPrefix, senderPub...)
 	infoPrefix = append(infoPrefix, receiverPub...)
+	keys, err := deriveSessionKeys(hkdf.Extract(sha256.New, shared, seed), infoPrefix)
+	if err != nil {
+		return nil, err
+	}
+	keys.ParallelRoot = shared
+	return keys, nil
+}
 
+func deriveSessionKeys(prk, infoPrefix []byte) (*DerivedKeys, error) {
 	keys := &DerivedKeys{}
+	var err error
 
 	// k_s2r = HKDF-Expand(prk, info_prefix || "sender-to-receiver", 32)
 	keys.SenderToReceiver, err = hkdfExpand(prk, infoPrefix, "sender-to-receiver", KeySize)
