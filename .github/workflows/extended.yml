@@ -159,7 +159,7 @@ jobs:
         if: matrix.profile == 'wan150'
         run: |
           cd web
-          "$GITHUB_WORKSPACE/scripts/ci/netns.sh" exec -- npx playwright test --project=large
+          "$GITHUB_WORKSPACE/scripts/ci/netns.sh" exec --unresponsive-dns -- npx playwright test --project=large
         env:
           SP2P_PW_SKIP_WEB_BUILD: "1"
           SP2P_PW_CLI_BIN: ${{ github.workspace }}/bin/sp2p

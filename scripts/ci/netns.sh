@@ -13,7 +13,7 @@
 # Subcommands:
 #   netns.sh up                 create the namespace (needs root)
 #   netns.sh down                delete it (needs root)
-#   netns.sh exec -- <cmd...>    run <cmd...> inside the namespace as the
+#   netns.sh exec [--unresponsive-dns] -- <cmd...>    run <cmd...> inside the namespace as the
 #                                 CALLING (non-root) user, not root — escalates
 #                                 internally only for the `ip netns exec`/
 #                                 `setpriv` step. Run this WITHOUT sudo; it
@@ -25,7 +25,7 @@ DUMMY=dummy0
 DUMMY_CIDR=10.99.0.1/24
 
 usage() {
-  echo "usage: $0 {up|down|exec -- <cmd...>}" >&2
+  echo "usage: $0 {up|down|exec [--unresponsive-dns] -- <cmd...>}" >&2
   exit 1
 }
 
@@ -88,6 +88,11 @@ cmd_exec() {
          "the namespace attach, then drops back to your uid/gid" >&2
     exit 1
   fi
+  local resolver=
+  if [[ "${1:-}" == "--unresponsive-dns" ]]; then
+    resolver="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/unresponsive-resolv.conf"
+    shift
+  fi
   if [[ "${1:-}" != "--" ]]; then
     usage
   fi
@@ -118,8 +123,18 @@ cmd_exec() {
     fi
   done
 
-  exec sudo ip netns exec "$NETNS" setpriv --reuid="$uid" --regid="$gid" --init-groups -- \
-    env "${preserved_env[@]}" "$@"
+  local -a command=(setpriv --reuid="$uid" --regid="$gid" --init-groups -- env "${preserved_env[@]}" "$@")
+  if [[ -n "$resolver" ]]; then
+    # Only this invocation sees the DNS fixture. Leave the host and other
+    # invocations in the namespace on their original resolvers.
+    exec sudo ip netns exec "$NETNS" unshare --mount --propagation private bash -c '
+      set -e
+      mount --bind "$1" /etc/resolv.conf
+      shift
+      exec "$@"
+    ' bash "$resolver" "${command[@]}"
+  fi
+  exec sudo ip netns exec "$NETNS" "${command[@]}"
 }
 
 case "${1:-}" in

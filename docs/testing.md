@@ -625,7 +625,7 @@ sudo scripts/ci/netem.sh verify wan150
 cd web
 SP2P_NETEM_PROFILE=wan150 SP2P_PW_SKIP_WEB_BUILD=1 \
   SP2P_PW_CLI_BIN="$PWD/../bin/sp2p" SP2P_PW_SERVER_BIN="$PWD/../bin/sp2p-server" \
-  ../scripts/ci/netns.sh exec -- npx playwright test --project=netem
+  ../scripts/ci/netns.sh exec --unresponsive-dns -- npx playwright test --project=netem
 cd ..
 sudo scripts/ci/netem.sh stats   # optional: drops/packets while it's still up
 sudo scripts/ci/netns.sh down
@@ -636,6 +636,13 @@ sudo scripts/ci/netns.sh down
 of rebuilding — the namespace has no route to the internet, so anything that
 could reach for the network has to happen before `netns.sh exec`, not inside
 it. Every other spec/project is unaffected (those env vars are unset).
+
+The PR netem job and the Extended 1 GiB WAN job use
+`--unresponsive-dns` to reproduce slow public STUN lookup in a private mount
+namespace. The mixed browser/CLI cases cover both SDP directions, verify the
+received bytes, and check the negotiated lanes. The CLI bounds ICE gathering
+before sending SDP, so a stalled STUN lookup can no longer prevent peers with
+usable host candidates from attempting a connection.
 
 ### Per-pairing results and floors
 
@@ -1552,8 +1559,8 @@ BROWSER_TREE_ADDITIVE_CEILING_BYTES value/headroom chosen from them. -->
 - **`wan150`** reuses `netem-extended`'s namespace/shaping setup steps
   verbatim (load `sch_netem`, widen `net.core.rmem_max`/`wmem_max`,
   `netns.sh up`, `netem.sh apply wan150`, `netem.sh verify wan150`) and then
-  runs the same Playwright command through `netns.sh exec --`, matching how
-  the `netem`/`netem-extended` jobs run `netem.spec.ts`. This is the plain
+  runs Playwright through `netns.sh exec --unresponsive-dns --`, using the
+  same resolver fixture as the PR netem job. This is the plain
   `wan150` profile (75ms delay + 0.1% loss, uncapped rate), the same one
   the PR/push `netem` job uses — not `netem-extended`'s rate-capped
   `wan150-cap`. Two things this leg needs that weren't automatic: `netns.sh

@@ -236,18 +236,8 @@ func (l *WebRTCLane) Description(ctx context.Context, offer bool) (string, error
 	if err != nil {
 		return "", err
 	}
-	complete := webrtc.GatheringCompletePromise(l.Conn.pc)
-	if err = l.Conn.pc.SetLocalDescription(desc); err != nil {
+	if err := setLocalDescription(ctx, l.Conn.pc, desc); err != nil {
 		return "", err
-	}
-	// Include the candidates gathered so far even if a STUN service is slow.
-	timer := time.NewTimer(3 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-complete:
-	case <-timer.C:
-	case <-ctx.Done():
-		return "", ctx.Err()
 	}
 	return trimOutgoingSDP(l.Conn.pc.LocalDescription().SDP), nil
 }
