@@ -429,11 +429,8 @@ func processSignaling(ctx context.Context, sigClient *signal.Client, pc *webrtc.
 			}
 
 		case <-dcReady:
-			// Data channel opened directly — no need to wait for "connected" signal.
-			// This handles the case where the peer's connected signal fails to arrive.
-			if !isSender {
-				return nil
-			}
+			// Both peers can stop exchanging candidates once the channel opens.
+			return nil
 
 		case <-sigClient.Done():
 			return fmt.Errorf("signaling connection closed")
