@@ -154,6 +154,7 @@ sp2p send [flags] <file|folder|...|->
 ```bash
 sp2p send document.pdf
 sp2p send ./my-folder
+sp2p send -stream ./my-folder
 sp2p send *.jpg                        # multiple paths are sent as one tar archive
 echo "hello world" | sp2p send -
 tar czf - src/ | sp2p send -name src.tar.gz -
@@ -164,6 +165,7 @@ tar czf - src/ | sp2p send -name src.tar.gz -
 | `-server` | `https://sp2p.io` | Signaling server: `https://host` (the `/ws` path is added for you) or a full `wss://host/ws` endpoint |
 | `-url` | `https://sp2p.io` | Public base URL for share links |
 | `-name` | | Filename for stdin streams |
+| `-stream` | `false` | Stream a folder or multiple paths as an archive without an upfront size scan |
 | `-compress` | `3` | zstd compression level (0=disabled, 1-9) |
 | `-allow-relay` | `false` | Allow TURN relay without prompting (see [TURN Relay](#turn-relay)) |
 | `-transport` | `auto` | Transport mode: `auto`, `tcp`, or `webrtc` |
@@ -172,6 +174,8 @@ tar czf - src/ | sp2p send -name src.tar.gz -
 | `-format` | `human` | Output format: `human` or JSON Lines (`json`) |
 | `-event-output` | `stdout` | JSON event stream: `stdout` or `stderr` |
 | `-status-file` | | Atomically update a private JSON status snapshot (requires `-format json`) |
+
+With `-stream`, SP2P walks the source as it sends and uses the size of each file when it opens it. Bytes appended after a file is opened are left out. If a file disappears before it can be read or shrinks during reading, the transfer fails. Use a filesystem snapshot if you need all files from the same point in time. The receiving CLI extracts the archive normally and verifies its final counts and SHA-256 before publishing the result.
 
 ### Receiving
 
@@ -551,7 +555,7 @@ The `-transport` flag controls which methods are attempted:
 
 | Mode | Behavior |
 |------|----------|
-| `auto` (default) | Race both TCP and WebRTC. For large transfers (≥64 MiB), prefer TCP (see below). |
+| `auto` (default) | Race both TCP and WebRTC. Prefer TCP for transfers of at least 64 MiB and archives sent with `-stream`. |
 | `tcp` | TCP only. Fails if no direct/UPnP path exists. |
 | `webrtc` | WebRTC only. Useful when TCP is blocked or for debugging. |
 
@@ -559,7 +563,7 @@ Mismatched modes between sender and receiver work correctly. For example, a send
 
 #### TCP Preference for Large Transfers
 
-In `auto` mode, when the file size is ≥64 MiB, SP2P prefers TCP over WebRTC. The sender signals this preference to the receiver during the key exchange, and both sides apply the same logic:
+In `auto` mode, SP2P prefers TCP over WebRTC for transfers of at least 64 MiB and archives sent with `-stream`. The sender signals this preference to the receiver during the key exchange, and both sides apply the same logic:
 
 1. Both methods still race simultaneously.
 2. If TCP wins first, it is used immediately (no change from normal behavior).
@@ -575,7 +579,7 @@ WebRTC data channels carry SCTP over DTLS/UDP. Browser-to-browser transfers use 
 
 Direct TCP uses the OS networking stack, and SP2P can use parallel TCP connections for large CLI-to-CLI transfers. Browsers cannot use SP2P's direct TCP transport. For a fair comparison, force `-transport webrtc` on the CLI and use the same payload and compression settings.
 
-Updated peers also negotiate up to eight independently authenticated WebRTC connections for files of at least 64 MiB. Peers that only know the earlier four-lane limit still interoperate: the extra request rides in an additional field that older peers ignore, capping the negotiated count at four in that case. This applies to browser/browser and browser/CLI transfers, not just CLI/CLI. Data is scheduled across available connections with one aggregate receive window; old peers and unavailable extra connections retain a single connection. CLI `-parallel 1` disables this extension. See [parallel WebRTC negotiation](docs/parallel-webrtc.md) for the wire protocol and bounds, and the [WAN investigation](docs/browser-wan-benchmark.md) for measured results and limitations.
+Updated peers also negotiate up to eight independently authenticated WebRTC connections for transfers of at least 64 MiB and archives sent with `-stream`. Peers that only know the earlier four-lane limit still interoperate: the extra request rides in an additional field that older peers ignore, capping the negotiated count at four in that case. This applies to browser/browser and browser/CLI transfers, not just CLI/CLI. Data is scheduled across available connections with one aggregate receive window; old peers and unavailable extra connections retain a single connection. CLI `-parallel 1` disables this extension. See [parallel WebRTC negotiation](docs/parallel-webrtc.md) for the wire protocol and bounds, and the [WAN investigation](docs/browser-wan-benchmark.md) for measured results and limitations.
 
 Updated browser senders use 64 KiB chunks and offer a 4 MiB receive window to updated peers. Existing v3 receivers retain their 16-frame limit, giving those browser sends a 1 MiB window; v2 compatibility remains automatic. An authenticated receiver grant is required before the sender expands its window. The metadata offer, grant encoding, and bounds are described in [receive-window negotiation](docs/receive-window.md).
 

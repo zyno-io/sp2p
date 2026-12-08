@@ -67,11 +67,7 @@ func TestTarInfoIncludesPAXHeaders(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("abc"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	info, err := ComputeTarInfo([]string{dir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := NewTarReader(dir)
+	r, info, err := NewTarReader([]string{dir})
 	if err != nil {
 		t.Fatal(err)
 	}

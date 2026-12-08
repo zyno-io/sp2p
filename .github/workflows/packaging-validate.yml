@@ -585,9 +585,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$MODE" = release ]; then
-            # shellcheck disable=SC2016 # $re below is a jq variable (--arg re), not bash's
-            mapfile -t urls < <(gh api "repos/${REPO}/releases/tags/${TAG}" --jq \
-              --arg re "$REGEX" '.assets[] | select(.name | test($re)) | .browser_download_url')
+            urls_json=$(gh api "repos/${REPO}/releases/tags/${TAG}" |
+              jq -c --arg re "$REGEX" '[.assets[] | select(.name | test($re)) | .browser_download_url]')
+            mapfile -t urls < <(jq -r '.[]' <<< "$urls_json")
           else
             mapfile -t names < <(awk '{ f = $2; sub(/^\*?\.\//, "", f); sub(/^\*/, "", f); print f }' dist/checksums.txt |
               grep -E "$REGEX")

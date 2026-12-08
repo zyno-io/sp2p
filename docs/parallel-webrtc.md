@@ -21,11 +21,11 @@ selection remains unchanged; the extension does not claim to make the optional
 performance hint downgrade-resistant.
 
 Browser senders request eight connections for advertised sizes of at least
-64 MiB and one otherwise. CLI automatic mode follows the same threshold;
-`-parallel 1` disables the extension, and explicit higher counts are capped at
-eight (the `-parallel` flag itself still tops out at 6). The receiver can
-reduce the requested count. Unknown-size input keeps one connection in
-automatic mode.
+64 MiB and one otherwise. CLI automatic mode follows the same threshold and
+also requests eight when sending an archive with `-stream`. The CLI keeps one
+connection for stdin in automatic mode. `-parallel 1` disables the extension,
+and the CLI accepts explicit counts up to six. The receiver can reduce the
+requested count.
 
 ## Encrypted setup
 

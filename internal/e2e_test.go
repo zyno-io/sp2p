@@ -485,6 +485,51 @@ func TestE2E_SendReceiveFolder(t *testing.T) {
 	t.Log("e2e folder transfer passed")
 }
 
+func TestE2E_StreamFolder(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping e2e test in short mode")
+	}
+	bin := buildBinary(t)
+	wsURL := startSignalServer(t)
+	src := t.TempDir()
+	dest := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	sender := exec.CommandContext(ctx, bin, "send", "-stream", "-format", "json", "-server", wsURL, src)
+	out := &compatibilityOutput{code: make(chan string, 1)}
+	sender.Stdout = out
+	if err := sender.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- sender.Wait() }()
+	var code string
+	select {
+	case code = <-out.code:
+	case err := <-done:
+		t.Fatalf("sender exited before registering: %v", err)
+	case <-ctx.Done():
+		t.Fatal("sender did not register")
+	}
+
+	// This file first exists after the sender has published its metadata.
+	if err := os.WriteFile(filepath.Join(src, "late.txt"), []byte("late arrival"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	receiver := exec.CommandContext(ctx, bin, "receive", "-server", wsURL, "-output", dest, code)
+	if output, err := receiver.CombinedOutput(); err != nil {
+		t.Fatalf("receiver failed: %v\n%s", err, strings.ReplaceAll(string(output), code, "[redacted]"))
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("sender failed: %v\n%s", err, strings.ReplaceAll(out.String(), code, "[redacted]"))
+	}
+	got, err := os.ReadFile(filepath.Join(dest, filepath.Base(src), "late.txt"))
+	if err != nil || string(got) != "late arrival" {
+		t.Fatalf("received file = %q, %v, want late arrival", got, err)
+	}
+}
+
 func formatTestBytes(n int) string {
 	switch {
 	case n >= 1<<20:

@@ -152,7 +152,6 @@ func TestNegotiateIntegration_ForcedParallel(t *testing.T) {
 	defer cancel()
 
 	sessionID := "test-session-parallel"
-	fileSize := uint64(128 * 1024 * 1024) // above parallelMinFileSize
 
 	senderCh := make(chan negotiateResult, 1)
 	receiverCh := make(chan negotiateResult, 1)
@@ -160,7 +159,7 @@ func TestNegotiateIntegration_ForcedParallel(t *testing.T) {
 	// Force parallel=2 on both sides to guarantee multi-stream.
 	go func() {
 		frw, ds, err := negotiateSender(ctx, senderStream, senderConn, senderTCP,
-			sharedSecret, seed, fileSize, 2,
+			sharedSecret, seed, true, 2,
 			sessionID, senderPub, receiverPub, nil)
 		senderCh <- negotiateResult{frw, ds, err}
 	}()
@@ -251,14 +250,13 @@ func TestNegotiateIntegration_SmallFile(t *testing.T) {
 	defer cancel()
 
 	sessionID := "test-session-small"
-	fileSize := uint64(1024) // well below parallelMinFileSize
 
 	senderCh := make(chan negotiateResult, 1)
 	receiverCh := make(chan negotiateResult, 1)
 
 	go func() {
 		frw, ds, err := negotiateSender(ctx, senderStream, senderConn, senderTCP,
-			sharedSecret, seed, fileSize, 0,
+			sharedSecret, seed, false, 0,
 			sessionID, senderPub, receiverPub, nil)
 		senderCh <- negotiateResult{frw, ds, err}
 	}()
@@ -304,7 +302,6 @@ func TestNegotiateIntegration_ForcedSingle(t *testing.T) {
 	defer cancel()
 
 	sessionID := "test-session-forced-single"
-	fileSize := uint64(256 * 1024 * 1024) // large file
 
 	senderCh := make(chan negotiateResult, 1)
 	receiverCh := make(chan negotiateResult, 1)
@@ -312,7 +309,7 @@ func TestNegotiateIntegration_ForcedSingle(t *testing.T) {
 	// Sender forces parallel=1
 	go func() {
 		frw, ds, err := negotiateSender(ctx, senderStream, senderConn, senderTCP,
-			sharedSecret, seed, fileSize, 1,
+			sharedSecret, seed, true, 1,
 			sessionID, senderPub, receiverPub, nil)
 		senderCh <- negotiateResult{frw, ds, err}
 	}()
@@ -359,14 +356,13 @@ func TestNegotiateIntegration_SmallFileStreamUsable(t *testing.T) {
 	defer cancel()
 
 	sessionID := "test-stream-usable"
-	fileSize := uint64(1024) // small file → single stream
 
 	senderCh := make(chan negotiateResult, 1)
 	receiverCh := make(chan negotiateResult, 1)
 
 	go func() {
 		frw, ds, err := negotiateSender(ctx, senderStream, senderConn, senderTCP,
-			sharedSecret, seed, fileSize, 0,
+			sharedSecret, seed, false, 0,
 			sessionID, senderPub, receiverPub, nil)
 		senderCh <- negotiateResult{frw, ds, err}
 	}()

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	// parallelMinFileSize is the minimum file size to consider parallel TCP.
+	// parallelMinFileSize is the minimum known size to consider parallel connections.
 	parallelMinFileSize = 64 * 1024 * 1024 // 64 MiB
 
 	// parallelProbeCount is how many RTT probes to send.
@@ -80,15 +80,15 @@ func probeRTTSender(frw transfer.FrameReadWriter) (time.Duration, error) {
 
 // negotiateSender runs the sender side of parallel TCP negotiation.
 // Called after key confirmation when both sides advertised ParallelTCPV3.
-// If the file is too small or probes indicate no benefit, returns the
-// original single-stream setup.
+// If automatic parallelism is disabled or probes indicate no benefit, returns
+// the original single-stream setup unless the caller requested a lane count.
 func negotiateSender(
 	ctx context.Context,
 	encStream *crypto.EncryptedStream,
 	primaryConn conn.P2PConn,
 	tcpResult *conn.TCPResult,
 	sharedSecret, seed []byte,
-	fileSize uint64,
+	autoParallel bool,
 	parallel int,
 	sessionID string,
 	senderPub, receiverPub []byte,
@@ -101,7 +101,7 @@ func negotiateSender(
 	defer primaryConn.SetDeadline(time.Time{})
 
 	ourCount := 1
-	if fileSize >= parallelMinFileSize || parallel > 0 {
+	if autoParallel || parallel > 0 {
 		rtt, err := probeRTTSender(encStream)
 		if err != nil {
 			return nil, nil, err

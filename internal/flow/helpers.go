@@ -212,10 +212,12 @@ func logVerbose(f func(string), msg string, args ...any) {
 }
 
 // PrepareInput prepares the file/folder/stdin for sending.
-func PrepareInput(paths []string, name string) (*transfer.Metadata, io.Reader, func(), error) {
+func PrepareInput(paths []string, name string, streamArchive bool) (*transfer.Metadata, io.Reader, func(), error) {
 	noop := func() {}
-
 	if len(paths) == 1 && paths[0] == "-" {
+		if streamArchive {
+			return nil, nil, noop, fmt.Errorf("-stream requires a folder or multiple paths")
+		}
 		n := "stdin"
 		if name != "" {
 			n = name
@@ -228,20 +230,7 @@ func PrepareInput(paths []string, name string) (*transfer.Metadata, io.Reader, f
 
 	// Multiple paths: tar them together as a folder.
 	if len(paths) > 1 {
-		tarInfo, err := archive.ComputeTarInfo(paths)
-		if err != nil {
-			return nil, nil, noop, fmt.Errorf("scanning files: %w", err)
-		}
-		tarReader, err := archive.NewTarReaderFromPaths(paths)
-		if err != nil {
-			return nil, nil, noop, fmt.Errorf("preparing files: %w", err)
-		}
-		return &transfer.Metadata{
-			Name:      fmt.Sprintf("%d-files", len(paths)),
-			Size:      tarInfo.Size,
-			IsFolder:  true,
-			FileCount: tarInfo.FileCount,
-		}, tarReader, func() { tarReader.Close() }, nil
+		return prepareArchiveInput(paths, fmt.Sprintf("%d-files", len(paths)), streamArchive)
 	}
 
 	path := paths[0]
@@ -252,20 +241,10 @@ func PrepareInput(paths []string, name string) (*transfer.Metadata, io.Reader, f
 	}
 
 	if info.IsDir() {
-		tarInfo, err := archive.ComputeTarInfo([]string{path})
-		if err != nil {
-			return nil, nil, noop, fmt.Errorf("scanning folder: %w", err)
-		}
-		tarReader, err := archive.NewTarReader(path)
-		if err != nil {
-			return nil, nil, noop, fmt.Errorf("preparing folder: %w", err)
-		}
-		return &transfer.Metadata{
-			Name:      filepath.Base(path),
-			Size:      tarInfo.Size,
-			IsFolder:  true,
-			FileCount: tarInfo.FileCount,
-		}, tarReader, func() { tarReader.Close() }, nil
+		return prepareArchiveInput(paths, filepath.Base(path), streamArchive)
+	}
+	if streamArchive {
+		return nil, nil, noop, fmt.Errorf("-stream requires a folder or multiple paths")
 	}
 
 	f, err := os.Open(path)
@@ -283,4 +262,22 @@ func PrepareInput(paths []string, name string) (*transfer.Metadata, io.Reader, f
 		Size: uint64(info.Size()),
 		Type: mimeType,
 	}, f, func() { f.Close() }, nil
+}
+
+func prepareArchiveInput(paths []string, name string, streaming bool) (*transfer.Metadata, io.Reader, func(), error) {
+	meta := &transfer.Metadata{Name: name, IsFolder: true, StreamMode: streaming}
+	var reader *archive.TarReader
+	var info archive.TarInfo
+	var err error
+	if streaming {
+		reader, err = archive.NewStreamingTarReader(paths)
+	} else {
+		reader, info, err = archive.NewTarReader(paths)
+	}
+	if err != nil {
+		return nil, nil, func() {}, fmt.Errorf("preparing archive: %w", err)
+	}
+	meta.Size = info.Size
+	meta.FileCount = info.FileCount
+	return meta, reader, func() { reader.Close() }, nil
 }

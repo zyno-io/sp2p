@@ -3,12 +3,69 @@
 package archive
 
 import (
+	"archive/tar"
+	"bytes"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
+
+func TestStreamingTarReaderFileSizeChanges(t *testing.T) {
+	// Use more data than the copy buffer so the writer cannot read the entire
+	// file before it blocks waiting for the payload to be consumed.
+	contents := bytes.Repeat([]byte("data"), 128<<10)
+	for _, change := range []struct {
+		name string
+		size int64
+	}{
+		{name: "grow", size: 1 << 20},
+		{name: "shrink", size: 2},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "changing.txt")
+			if err := os.WriteFile(path, contents, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r, err := NewStreamingTarReader([]string{dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			tr := tar.NewReader(r)
+			header, err := tr.Next()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if header.Size != int64(len(contents)) {
+				t.Fatalf("entry size = %d, want %d", header.Size, len(contents))
+			}
+			if err := os.Truncate(path, change.size); err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(tr)
+			if change.size < header.Size {
+				if err == nil || !strings.Contains(err.Error(), "changing.txt") || !strings.Contains(err.Error(), "changed size while reading") {
+					t.Fatalf("expected a short source file error, got %v", err)
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(data, contents) {
+				t.Fatalf("reading archive entry: got %d bytes, %v, want %d original bytes", len(data), err, len(contents))
+			}
+			if _, err := tr.Next(); err != io.EOF {
+				t.Fatalf("expected end of TAR, got %v", err)
+			}
+			if _, err := io.Copy(io.Discard, r); err != nil {
+				t.Fatalf("expected a clean archive end, got %v", err)
+			}
+		})
+	}
+}
 
 func TestTarAndUntar(t *testing.T) {
 	// Create a temp directory with test files.
@@ -18,7 +75,7 @@ func TestTarAndUntar(t *testing.T) {
 	os.WriteFile(filepath.Join(srcDir, "testdir", "sub", "file2.txt"), []byte("world"), 0o644)
 
 	// Create tar reader.
-	tarReader, err := NewTarReader(filepath.Join(srcDir, "testdir"))
+	tarReader, _, err := NewTarReader([]string{filepath.Join(srcDir, "testdir")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +122,7 @@ func TestTarAndUntarSkipsSockets(t *testing.T) {
 	}
 	defer listener.Close()
 
-	tarReader, err := NewTarReader(source)
+	tarReader, _, err := NewTarReader([]string{source})
 	if err != nil {
 		t.Fatal(err)
 	}

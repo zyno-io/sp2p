@@ -6,6 +6,17 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-08
+
+### Added
+
+- Add `sp2p send -stream` to send a folder or multiple paths as an archive without scanning the total size first. Streamed archives use the same automatic connection settings as large transfers. The receiver verifies the final byte count and SHA-256 before publishing the output.
+
+### Fixed
+
+- Use the same file list and TAR headers to calculate and send CLI folder archives. Files added after the scan no longer cause a late size mismatch, and the sender identifies files that change size before or during reading.
+- Fix the WinGet validation dry run so it finds the Windows installers attached to a release.
+
 ## [0.8.1] - 2026-12-08
 
 ### Fixed

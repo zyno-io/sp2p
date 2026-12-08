@@ -20,6 +20,7 @@ type SendConfig struct {
 	BaseURL       string   // Public base URL for display
 	Paths         []string // File/folder paths, or ["-"] for stdin
 	Name          string   // Override filename (useful for stdin)
+	StreamArchive bool     // Skip the size scan when sending an archive
 	LegacyCrypto  bool     // Generate a transfer code for pre-PQC receivers
 	RelayOK       bool     // Allow TURN relay without prompting
 	Verbose       bool     // Enable verbose diagnostic output
@@ -41,7 +42,7 @@ func Send(ctx context.Context, cfg SendConfig) error {
 	progress.StartTicker()
 	defer progress.Stop()
 
-	meta, reader, cleanup, err := flow.PrepareInput(cfg.Paths, cfg.Name)
+	meta, reader, cleanup, err := flow.PrepareInput(cfg.Paths, cfg.Name, cfg.StreamArchive)
 	if err != nil {
 		return err
 	}
@@ -72,7 +73,7 @@ func sendMachine(ctx context.Context, cfg SendConfig) error {
 	reporter := newMachineReporter(ctx, cfg.Output, "send", cfg.Verbose)
 	reporter.OnPhaseChanged(flow.Phase("preparing"))
 
-	meta, reader, cleanup, err := flow.PrepareInput(cfg.Paths, cfg.Name)
+	meta, reader, cleanup, err := flow.PrepareInput(cfg.Paths, cfg.Name, cfg.StreamArchive)
 	if err != nil {
 		reporter.finish(err, "")
 		return reportedMachineError(err)

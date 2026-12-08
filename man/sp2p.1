@@ -124,6 +124,12 @@ Default: 3.
 .BI \-name " filename"
 Filename to use when reading from stdin.
 .TP
+.B \-stream
+Stream a folder or multiple paths as an archive without an upfront size scan.
+Each file's size is recorded when it is opened. Later appends are left out,
+and a file that disappears before reading or shrinks during reading can fail
+the transfer. Use a filesystem snapshot for a point-in-time copy.
+.TP
 .B \-allow\-relay
 Allow TURN relay connections without prompting.
 .TP
