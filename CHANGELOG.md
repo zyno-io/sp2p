@@ -10,7 +10,7 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ### Added
 
-- Add `sp2p send -stream` to send a folder or multiple paths as an archive without scanning the total size first. The receiver still verifies the final byte count and SHA-256 before publishing the output.
+- Add `sp2p send -stream` to send a folder or multiple paths as an archive without scanning the total size first. Streamed archives use the same automatic connection settings as large transfers. The receiver verifies the final byte count and SHA-256 before publishing the output.
 
 ### Fixed
 

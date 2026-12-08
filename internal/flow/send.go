@@ -36,6 +36,9 @@ type SendConfig struct {
 // Send runs the complete send orchestration.
 func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	meta := cfg.Meta
+	streamedArchive := meta.IsFolder && meta.StreamMode
+	preferTCP := cfg.Transport == conn.TransportAuto && (streamedArchive || meta.Size >= tcpPreferThreshold)
+	autoParallel := streamedArchive || meta.Size >= parallelMinFileSize
 
 	// Generate encryption seed.
 	seedEncoded, seedRaw, err := crypto.GenerateTransferSeed(cfg.LegacyCrypto)
@@ -183,7 +186,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 		MLKEM768:       kemCiphertext,
 		ParallelTCPV3:  peerClientType == signal.ClientTypeCLI && cfg.Parallel != 1,
 		ParallelWebRTC: cfg.Parallel != 1,
-		PreferTCP:      cfg.Transport == conn.TransportAuto && meta.Size >= tcpPreferThreshold,
+		PreferTCP:      preferTCP,
 	}); err != nil {
 		return fmt.Errorf("sending key exchange response: %w", err)
 	}
@@ -222,10 +225,10 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 		OnLog:          onLog,
 		DevMode:        cfg.ClientVersion == "dev",
 	}
-	if cfg.Transport == conn.TransportAuto && meta.Size >= tcpPreferThreshold {
+	if preferTCP {
 		// Selection is sender-led after candidate authentication for CLI peers.
 		connCfg.TCPPreferWait = tcpPreferWait
-		h.OnVerbose(fmt.Sprintf("large transfer (%d bytes) — TCP preferred, will wait %v for TCP if WebRTC connects first", meta.Size, tcpPreferWait))
+		h.OnVerbose(fmt.Sprintf("TCP preferred, will wait %v for TCP if WebRTC connects first", tcpPreferWait))
 	}
 	// Client type is only an unauthenticated transport hint, never an auth gate.
 	if protocol == 3 {
@@ -290,7 +293,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	connMethodMu.Lock()
 	method := connMethod
 	connMethodMu.Unlock()
-	if cfg.Transport == conn.TransportAuto && method == "WebRTC" && meta.Size >= tcpPreferThreshold {
+	if preferTCP && method == "WebRTC" {
 		h.OnVerbose("tip: for faster throughput, use -transport tcp (WebRTC is limited by SCTP congestion control)")
 	}
 
@@ -319,7 +322,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	if canParallel {
 		h.OnVerbose("negotiating parallel TCP connections")
 		pfrw, pd, negErr := negotiateSender(ctx, encStream, p2pConn, estResult.TCPResult,
-			keys.ParallelRoot, seedRaw, meta.Size, cfg.Parallel,
+			keys.ParallelRoot, seedRaw, autoParallel, cfg.Parallel,
 			sessionID, kp.Public, receiverPub,
 			func(msg string) { h.OnVerbose(msg) })
 		if negErr != nil {
@@ -340,7 +343,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 		if cfg.Parallel > 0 {
 			count = min(cfg.Parallel, webRTCParallelLimit)
 		}
-		if cfg.Parallel == 0 && meta.Size < parallelMinFileSize {
+		if cfg.Parallel == 0 && !autoParallel {
 			count = 1
 		}
 		h.OnVerbose("negotiating authenticated parallel WebRTC connections")
