@@ -25,6 +25,7 @@ const DEFAULT_STUN_SERVERS = [
 ];
 
 const DATA_CHANNEL_LABEL = "sp2p";
+const MAX_EARLY_ICE_CANDIDATES = 128;
 
 export interface WebRTCResult {
   dc: RTCDataChannel;
@@ -214,17 +215,26 @@ export function establishWebRTC(
       }
     };
 
-    // Handle incoming ICE candidates.
+    // A candidate can arrive before its SDP description, or while the
+    // browser is still applying that description.
+    const pendingCandidates: RTCIceCandidateInit[] = [];
+    let remoteDescriptionSet = false;
+    function addCandidate(candidate: RTCIceCandidateInit): void {
+      pc.addIceCandidate(candidate).catch(() => {});
+    }
+    async function setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
+      await pc.setRemoteDescription(description);
+      remoteDescriptionSet = true;
+      for (const candidate of pendingCandidates) addCandidate(candidate);
+      pendingCandidates.length = 0;
+    }
+
     on("candidate", (env) => {
       const c = env.payload;
       log("WebRTC: received remote ICE candidate");
-      pc.addIceCandidate(
-        new RTCIceCandidate({
-          candidate: c.candidate,
-          sdpMid: c.sdpMid,
-          sdpMLineIndex: c.sdpMLineIndex,
-        })
-      ).catch(() => {});
+      const candidate = { candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex };
+      if (remoteDescriptionSet) addCandidate(candidate);
+      else if (pendingCandidates.length < MAX_EARLY_ICE_CANDIDATES) pendingCandidates.push(candidate);
     });
 
     if (isSender) {
@@ -259,12 +269,7 @@ export function establishWebRTC(
       // Wait for answer.
       on("answer", (env) => {
         stage("Applying receiver's answer");
-        pc.setRemoteDescription(
-          new RTCSessionDescription({
-            sdp: env.payload.sdp,
-            type: env.payload.type,
-          })
-        ).catch(rejectClean);
+        setRemoteDescription({ sdp: env.payload.sdp, type: env.payload.type }).catch(rejectClean);
       });
     } else {
       stage("Waiting for sender's offer");
@@ -284,12 +289,7 @@ export function establishWebRTC(
       on("offer", async (env) => {
         stage("Applying sender's offer");
         try {
-          await pc.setRemoteDescription(
-            new RTCSessionDescription({
-              sdp: env.payload.sdp,
-              type: env.payload.type,
-            })
-          );
+          await setRemoteDescription({ sdp: env.payload.sdp, type: env.payload.type });
           if (settled) return;
           stage("Creating connection answer");
           const answer = await pc.createAnswer();

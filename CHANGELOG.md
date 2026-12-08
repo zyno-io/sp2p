@@ -6,6 +6,13 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-08
+
+### Fixed
+
+- Send WebRTC offers and answers after a bounded ICE gathering window so an unresponsive STUN resolver cannot hold up direct transfers. Both peers retain early ICE candidates until they have the remote description, and the CLI keeps accepting candidates until the data channel opens.
+- Suppress PowerShell's progress meter while the bootstrap script downloads SP2P to avoid slowing the download.
+
 ## [0.8.0] - 2026-12-07
 
 ### Security

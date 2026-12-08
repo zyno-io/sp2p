@@ -373,13 +373,22 @@ switch ($arch) {
     default { throw "Unsupported architecture: $arch" }
 }
 
+function Invoke-SP2PWebRequest {
+    param([string]$Uri, [string]$OutFile)
+    # Rendering download progress can slow Invoke-WebRequest substantially.
+    $ProgressPreference = 'SilentlyContinue'
+    $request = @{ Uri = $Uri; UseBasicParsing = $true; TimeoutSec = 120 }
+    if ($OutFile) { $request.OutFile = $OutFile }
+    Invoke-WebRequest @request
+}
+
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "sp2p-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     $ext = if ($os -eq 'windows') { '.zip' } else { '.tar.gz' }
     $asset = "sp2p_${os}_${arch}$ext"
     $archive = Join-Path $tmp "sp2p$ext"
-    $releaseResponse = Invoke-WebRequest -UseBasicParsing -Uri "%s/dl/$os/${arch}?resolve=1" -TimeoutSec 120
+    $releaseResponse = Invoke-SP2PWebRequest -Uri "%s/dl/$os/${arch}?resolve=1"
     $downloadURL = ([string]$releaseResponse.Content).Trim()
     $pattern = '\Ahttps://github\.com/zyno-io/sp2p/releases/download/([a-zA-Z0-9._-]+)/' + [regex]::Escape($asset) + '\z'
     $releaseMatch = [regex]::Match($downloadURL, $pattern)
@@ -388,7 +397,7 @@ try {
     $checksums = Join-Path $tmp 'checksums.txt'
     Write-Host 'Downloading sp2p...' -ForegroundColor DarkGray
     if (-not $skipChecksum) {
-        Invoke-WebRequest -UseBasicParsing -Uri "$releaseURL/checksums.txt" -OutFile $checksums -TimeoutSec 120
+        Invoke-SP2PWebRequest -Uri "$releaseURL/checksums.txt" -OutFile $checksums
         $entries = @(foreach ($line in Get-Content -LiteralPath $checksums) {
             $fields = $line.Trim() -split '\s+'
             if ($fields.Length -ge 2 -and $fields[1] -cin @($asset, "./$asset", "*$asset", "*./$asset")) {
@@ -398,7 +407,7 @@ try {
         })
         if ($entries.Count -ne 1) { throw 'Missing or duplicate SP2P checksum' }
     }
-    Invoke-WebRequest -UseBasicParsing -Uri $downloadURL -OutFile $archive -TimeoutSec 120
+    Invoke-SP2PWebRequest -Uri $downloadURL -OutFile $archive
     if (-not $skipChecksum) {
         $actual = Get-FileHash -LiteralPath $archive -Algorithm SHA256
         if ($actual.Hash -ine $entries[0]) { throw 'SP2P checksum verification failed; refusing to extract or execute.' }

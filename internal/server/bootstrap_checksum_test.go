@@ -232,6 +232,7 @@ func TestPowerShellBootstrapChecksums(t *testing.T) {
 				writeBootstrapFixture(t, filepath.Join(dir, "archive"), data)
 				prelude := `function Invoke-WebRequest {
     param($Uri, $OutFile, $TimeoutSec, [switch]$UseBasicParsing)
+    if ($ProgressPreference -ne 'SilentlyContinue') { throw 'DOWNLOAD_PROGRESS_ENABLED' }
     if ($Uri.EndsWith('?resolve=1')) { return @{ Content = [IO.File]::ReadAllText((Join-Path $env:FIXTURE 'release-url')) } }
     $source = if ($Uri.EndsWith('/checksums.txt')) {
         if ($env:EXPECT_SKIP_CHECKSUM -eq '1') { throw 'UNEXPECTED_CHECKSUM_DOWNLOAD' }
@@ -270,7 +271,7 @@ function Expand-Archive { throw 'VERIFIED_EXTRACTION' }
 				}
 				// Positive cases stop at extraction; no platform executable runs.
 				extracted := strings.Contains(string(output), "VERIFIED_EXTRACTION")
-				if err == nil || extracted != tc.wantOK || strings.Contains(string(output), "GH_MUST_NOT_BE_CALLED") {
+				if err == nil || extracted != tc.wantOK || strings.Contains(output, "GH_MUST_NOT_BE_CALLED") || strings.Contains(output, "DOWNLOAD_PROGRESS_ENABLED") {
 					t.Fatalf("unsafe or failed PowerShell bootstrap: %v %s", err, output)
 				}
 			})
@@ -375,7 +376,8 @@ func TestPowerShellBootstrapBypassArguments(t *testing.T) {
 						ext = ".zip"
 					}
 					asset := fmt.Sprintf("sp2p_%s_%s%s", platform, runtime.GOARCH, ext)
-					prelude := `function Invoke-WebRequest {
+					prelude := `$ProgressPreference = 'Continue'
+function Invoke-WebRequest {
     param($Uri, $OutFile, $TimeoutSec, [switch]$UseBasicParsing)
     if ($Uri.EndsWith('?resolve=1')) { return @{ Content = $env:RELEASE_URL } }
     if ($Uri.EndsWith('/checksums.txt')) { throw 'UNEXPECTED_CHECKSUM_DOWNLOAD' }
@@ -391,6 +393,7 @@ function Join-Path {
     Microsoft.PowerShell.Management\Join-Path $Path $ChildPath
 }
 function Invoke-SP2PFixture {
+    if ($ProgressPreference -ne 'Continue') { throw 'DOWNLOAD_PROGRESS_PREFERENCE_LEAKED' }
     foreach ($value in $args) { [Console]::Out.WriteLine("CLI_ARG:<$value>") }
 }
 `

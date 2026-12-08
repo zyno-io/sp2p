@@ -24,6 +24,9 @@ const (
 	// Advertise that we accept a complete encrypted protocol frame. The frame
 	// parser still rejects anything larger, so this does not loosen its bound.
 	sctpMaxMsgSize = transfer.MaxFrameSize + transfer.FrameHeaderSize
+
+	iceGatheringWindow    = 3 * time.Second
+	maxEarlyICECandidates = 128
 )
 
 // WebRTCConfig holds configuration for WebRTC connections.
@@ -198,8 +201,8 @@ func EstablishWebRTC(ctx context.Context, sigClient *signal.Client, cfg WebRTCCo
 		}
 	})
 
-	// Set up ICE candidate sending (trickle ICE — best-effort since
-	// the full SDP already includes gathered candidates).
+	// Trickle candidates throughout setup, including those gathered after we
+	// send the local description.
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil {
 			return
@@ -235,19 +238,10 @@ func EstablishWebRTC(ctx context.Context, sigClient *signal.Client, cfg WebRTCCo
 			reportFailed(cfg.OnStatus, "WebRTC", err)
 			return nil, fmt.Errorf("creating offer: %w", err)
 		}
-		if err := pc.SetLocalDescription(offer); err != nil {
+		if err := setLocalDescription(ctx, pc, offer); err != nil {
 			conn.Close()
 			reportFailed(cfg.OnStatus, "WebRTC", err)
-			return nil, fmt.Errorf("setting local description: %w", err)
-		}
-
-		// Wait for ICE gathering to complete for a more complete SDP.
-		gatherDone := webrtc.GatheringCompletePromise(pc)
-		select {
-		case <-gatherDone:
-		case <-ctx.Done():
-			conn.Close()
-			return nil, ctx.Err()
+			return nil, err
 		}
 
 		// Send the offer with ICE candidates included.
@@ -311,7 +305,39 @@ func EstablishWebRTC(ctx context.Context, sigClient *signal.Client, cfg WebRTCCo
 	return conn, nil
 }
 
+// setLocalDescription includes early candidates in SDP without letting slow
+// STUN lookups consume the peer's connection deadline. Primary connections
+// also advertise later candidates through OnICECandidate.
+func setLocalDescription(ctx context.Context, pc *webrtc.PeerConnection, desc webrtc.SessionDescription) error {
+	complete := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(desc); err != nil {
+		return fmt.Errorf("setting local description: %w", err)
+	}
+	timer := time.NewTimer(iceGatheringWindow)
+	defer timer.Stop()
+	select {
+	case <-complete:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return ctx.Err()
+}
+
 func processSignaling(ctx context.Context, sigClient *signal.Client, pc *webrtc.PeerConnection, isSender bool, dcReady <-chan struct{}, onLog func(string)) error {
+	var pending []webrtc.ICECandidateInit
+	remoteDescriptionSet := false
+	setRemoteDescription := func(desc webrtc.SessionDescription) error {
+		if err := pc.SetRemoteDescription(desc); err != nil {
+			return err
+		}
+		remoteDescriptionSet = true
+		for _, candidate := range pending {
+			_ = pc.AddICECandidate(candidate)
+		}
+		pending = nil
+		return nil
+	}
+
 	for {
 		select {
 		case env := <-sigClient.Incoming:
@@ -328,7 +354,7 @@ func processSignaling(ctx context.Context, sigClient *signal.Client, pc *webrtc.
 					return fmt.Errorf("parsing offer: %w", err)
 				}
 				logVerbose(onLog, "WebRTC: received SDP offer:\n%s", sdp.SDP)
-				if err := pc.SetRemoteDescription(webrtc.SessionDescription{
+				if err := setRemoteDescription(webrtc.SessionDescription{
 					Type: webrtc.SDPTypeOffer,
 					SDP:  sdp.SDP,
 				}); err != nil {
@@ -339,16 +365,8 @@ func processSignaling(ctx context.Context, sigClient *signal.Client, pc *webrtc.
 				if err != nil {
 					return fmt.Errorf("creating answer: %w", err)
 				}
-				if err := pc.SetLocalDescription(answer); err != nil {
-					return fmt.Errorf("setting local description: %w", err)
-				}
-
-				// Wait for ICE gathering.
-				gatherDone := webrtc.GatheringCompletePromise(pc)
-				select {
-				case <-gatherDone:
-				case <-ctx.Done():
-					return ctx.Err()
+				if err := setLocalDescription(ctx, pc, answer); err != nil {
+					return err
 				}
 
 				localDesc := pc.LocalDescription()
@@ -370,13 +388,12 @@ func processSignaling(ctx context.Context, sigClient *signal.Client, pc *webrtc.
 					return fmt.Errorf("parsing answer: %w", err)
 				}
 				logVerbose(onLog, "WebRTC: received SDP answer:\n%s", sdp.SDP)
-				if err := pc.SetRemoteDescription(webrtc.SessionDescription{
+				if err := setRemoteDescription(webrtc.SessionDescription{
 					Type: webrtc.SDPTypeAnswer,
 					SDP:  sdp.SDP,
 				}); err != nil {
 					return fmt.Errorf("setting remote answer: %w", err)
 				}
-				return nil // SDP exchange complete for sender
 
 			case signal.TypeCandidate:
 				var cand signal.Candidate
@@ -386,11 +403,16 @@ func processSignaling(ctx context.Context, sigClient *signal.Client, pc *webrtc.
 				logVerbose(onLog, "WebRTC: received remote ICE candidate: %s", cand.Candidate)
 				sdpMid := cand.SDPMid
 				sdpMLineIndex := cand.SDPMLineIndex
-				pc.AddICECandidate(webrtc.ICECandidateInit{
+				candidate := webrtc.ICECandidateInit{
 					Candidate:     cand.Candidate,
 					SDPMid:        &sdpMid,
 					SDPMLineIndex: &sdpMLineIndex,
-				})
+				}
+				if remoteDescriptionSet {
+					_ = pc.AddICECandidate(candidate)
+				} else if len(pending) < maxEarlyICECandidates {
+					pending = append(pending, candidate)
+				}
 
 			case signal.TypeConnected:
 				if !isSender {
@@ -407,11 +429,8 @@ func processSignaling(ctx context.Context, sigClient *signal.Client, pc *webrtc.
 			}
 
 		case <-dcReady:
-			// Data channel opened directly — no need to wait for "connected" signal.
-			// This handles the case where the peer's connected signal fails to arrive.
-			if !isSender {
-				return nil
-			}
+			// Both peers can stop exchanging candidates once the channel opens.
+			return nil
 
 		case <-sigClient.Done():
 			return fmt.Errorf("signaling connection closed")
