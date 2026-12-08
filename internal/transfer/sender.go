@@ -202,7 +202,7 @@ func (s *Sender) Send(ctx context.Context, r io.Reader, onProgress func(bytesSen
 			buf := bufPool.Get().([]byte)
 			var n int
 			var err error
-			if s.meta.StreamMode {
+			if s.meta.StreamMode && !s.meta.IsFolder {
 				n, err = r.Read(buf) // preserve interactive pipe latency
 			} else {
 				n, err = io.ReadFull(r, buf) // coalesce TAR headers/padding and short file reads

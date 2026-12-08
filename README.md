@@ -154,6 +154,7 @@ sp2p send [flags] <file|folder|...|->
 ```bash
 sp2p send document.pdf
 sp2p send ./my-folder
+sp2p send -stream ./my-folder
 sp2p send *.jpg                        # multiple paths are sent as one tar archive
 echo "hello world" | sp2p send -
 tar czf - src/ | sp2p send -name src.tar.gz -
@@ -164,6 +165,7 @@ tar czf - src/ | sp2p send -name src.tar.gz -
 | `-server` | `https://sp2p.io` | Signaling server: `https://host` (the `/ws` path is added for you) or a full `wss://host/ws` endpoint |
 | `-url` | `https://sp2p.io` | Public base URL for share links |
 | `-name` | | Filename for stdin streams |
+| `-stream` | `false` | Stream a folder or multiple paths as an archive without an upfront size scan |
 | `-compress` | `3` | zstd compression level (0=disabled, 1-9) |
 | `-allow-relay` | `false` | Allow TURN relay without prompting (see [TURN Relay](#turn-relay)) |
 | `-transport` | `auto` | Transport mode: `auto`, `tcp`, or `webrtc` |
@@ -172,6 +174,8 @@ tar czf - src/ | sp2p send -name src.tar.gz -
 | `-format` | `human` | Output format: `human` or JSON Lines (`json`) |
 | `-event-output` | `stdout` | JSON event stream: `stdout` or `stderr` |
 | `-status-file` | | Atomically update a private JSON status snapshot (requires `-format json`) |
+
+With `-stream`, SP2P walks the source as it sends and uses the size of each file when it opens it. Bytes appended after a file is opened are left out. If a file disappears before it can be read or shrinks during reading, the transfer fails. Use a filesystem snapshot if you need all files from the same point in time. The receiving CLI extracts the archive normally and verifies its final counts and SHA-256 before publishing the result.
 
 ### Receiving
 

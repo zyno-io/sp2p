@@ -137,6 +137,7 @@ func runSend(ctx context.Context, cfg config.Config, serverURL, baseURL string) 
 	server := fs.String("server", serverURL, "signaling server URL (env: SP2P_SERVER)")
 	base := fs.String("url", baseURL, "public base URL for sharing links (env: SP2P_URL)")
 	name := fs.String("name", "", "filename for stdin streams")
+	stream := fs.Bool("stream", false, "send a folder or multiple paths without scanning their total size first")
 	compress := fs.Int("compress", compressDefault, "zstd compression level (0=disabled, 1-9)")
 	transportDefault := cfg.Transport
 	if transportDefault == "" {
@@ -210,6 +211,7 @@ func runSend(ctx context.Context, cfg config.Config, serverURL, baseURL string) 
 		BaseURL:       shareBase,
 		Paths:         fs.Args(),
 		Name:          *name,
+		StreamArchive: *stream,
 		CompressLevel: *compress,
 		Transport:     transportMode,
 		Parallel:      *parallel,

@@ -436,7 +436,7 @@ func TestPrepareInput_SingleFile(t *testing.T) {
 	path := filepath.Join(dir, "hello.txt")
 	os.WriteFile(path, []byte("hello world"), 0o644)
 
-	meta, r, cleanup, err := PrepareInput([]string{path}, "")
+	meta, r, cleanup, err := PrepareInput([]string{path}, "", false)
 	if err != nil {
 		t.Fatalf("PrepareInput: %v", err)
 	}
@@ -462,7 +462,7 @@ func TestPrepareInput_SingleFile(t *testing.T) {
 }
 
 func TestPrepareInput_Stdin(t *testing.T) {
-	meta, _, cleanup, err := PrepareInput([]string{"-"}, "")
+	meta, _, cleanup, err := PrepareInput([]string{"-"}, "", false)
 	if err != nil {
 		t.Fatalf("PrepareInput: %v", err)
 	}
@@ -477,7 +477,7 @@ func TestPrepareInput_Stdin(t *testing.T) {
 }
 
 func TestPrepareInput_StdinWithName(t *testing.T) {
-	meta, _, cleanup, err := PrepareInput([]string{"-"}, "data.csv")
+	meta, _, cleanup, err := PrepareInput([]string{"-"}, "data.csv", false)
 	if err != nil {
 		t.Fatalf("PrepareInput: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestPrepareInput_Folder(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
 	os.WriteFile(filepath.Join(dir, "sub", "b.txt"), []byte("bbb"), 0o644)
 
-	meta, r, cleanup, err := PrepareInput([]string{dir}, "")
+	meta, r, cleanup, err := PrepareInput([]string{dir}, "", false)
 	if err != nil {
 		t.Fatalf("PrepareInput: %v", err)
 	}
@@ -516,6 +516,57 @@ func TestPrepareInput_Folder(t *testing.T) {
 	}
 }
 
+func TestPrepareInput_FolderIgnoresNewFiles(t *testing.T) {
+	dir := t.TempDir()
+	subdir := filepath.Join(dir, "sub")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The first entry blocks the tar writer until we start reading, so the
+	// new file exists before a streaming walk would enter the subdirectory.
+	if err := os.WriteFile(filepath.Join(dir, "first.txt"), []byte("first"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	meta, r, cleanup, err := PrepareInput([]string{dir}, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if err := os.WriteFile(filepath.Join(subdir, "new.txt"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n, err := io.Copy(io.Discard, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uint64(n) != meta.Size {
+		t.Fatalf("streamed %d bytes, declared %d", n, meta.Size)
+	}
+}
+
+func TestPrepareInput_FolderReportsResizedFile(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.txt")
+	changed := filepath.Join(dir, "resized.txt")
+	for _, path := range []string{first, changed} {
+		if err := os.WriteFile(path, []byte("before"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, r, cleanup, err := PrepareInput([]string{dir}, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if err := os.WriteFile(changed, []byte("larger file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(io.Discard, r)
+	if err == nil || !strings.Contains(err.Error(), "resized.txt") || !strings.Contains(err.Error(), "changed size after scanning") {
+		t.Fatalf("expected resized file error, got %v", err)
+	}
+}
+
 func TestPrepareInput_MultipleFiles(t *testing.T) {
 	dir := t.TempDir()
 	f1 := filepath.Join(dir, "one.txt")
@@ -523,7 +574,7 @@ func TestPrepareInput_MultipleFiles(t *testing.T) {
 	os.WriteFile(f1, []byte("111"), 0o644)
 	os.WriteFile(f2, []byte("222"), 0o644)
 
-	meta, r, cleanup, err := PrepareInput([]string{f1, f2}, "")
+	meta, r, cleanup, err := PrepareInput([]string{f1, f2}, "", false)
 	if err != nil {
 		t.Fatalf("PrepareInput: %v", err)
 	}
@@ -542,7 +593,7 @@ func TestPrepareInput_MultipleFiles(t *testing.T) {
 }
 
 func TestPrepareInput_NonexistentFile(t *testing.T) {
-	_, _, _, err := PrepareInput([]string{"/nonexistent/file.txt"}, "")
+	_, _, _, err := PrepareInput([]string{"/nonexistent/file.txt"}, "", false)
 	if err == nil {
 		t.Fatal("expected error for nonexistent file")
 	}
@@ -553,7 +604,7 @@ func TestPrepareInput_MIMEType(t *testing.T) {
 	path := filepath.Join(dir, "image.png")
 	os.WriteFile(path, []byte("fake png"), 0o644)
 
-	meta, _, cleanup, err := PrepareInput([]string{path}, "")
+	meta, _, cleanup, err := PrepareInput([]string{path}, "", false)
 	if err != nil {
 		t.Fatalf("PrepareInput: %v", err)
 	}

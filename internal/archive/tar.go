@@ -10,207 +10,91 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/zyno-io/sp2p/internal/fileutil"
 )
 
-// TarReader streams a directory as a tar archive.
+// TarReader streams files and directories as a tar archive.
 type TarReader struct {
-	pr *io.PipeReader
+	pr        *io.PipeReader
+	startOnce sync.Once
+	start     func()
 }
 
-// NewTarReader creates a reader that produces a tar stream from a directory.
-// The tar is created in a background goroutine for streaming without temp files.
-func NewTarReader(dir string) (*TarReader, error) {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return nil, err
+// NewTarReader scans the selected paths and streams the resulting archive.
+// The metadata and the stream use the same entries and headers.
+func NewTarReader(paths []string) (*TarReader, TarInfo, error) {
+	var sources []tarSource
+	var info TarInfo
+	for _, path := range paths {
+		source, err := scanTarSource(path, &info)
+		if err != nil {
+			return nil, TarInfo{}, err
+		}
+		sources = append(sources, source)
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory", dir)
+	if err := info.addBytes(1024); err != nil { // end-of-archive marker
+		return nil, TarInfo{}, err
 	}
 
+	reader := newTarReader(func(tw *tar.Writer) error {
+		for _, source := range sources {
+			if err := source.writeTo(tw); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return reader, info, nil
+}
+
+// NewStreamingTarReader walks the selected paths as the archive is read.
+// It validates the selected roots up front and reads entry metadata on demand.
+func NewStreamingTarReader(paths []string) (*TarReader, error) {
+	inputs := make([]tarInput, 0, len(paths))
+	for _, path := range paths {
+		st, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		inputs = append(inputs, tarInput{path: path, isDir: st.IsDir()})
+	}
+	return newTarReader(func(tw *tar.Writer) error {
+		for _, input := range inputs {
+			if err := input.streamTo(tw); err != nil {
+				return err
+			}
+		}
+		return nil
+	}), nil
+}
+
+func newTarReader(writeEntries func(*tar.Writer) error) *TarReader {
 	pr, pw := io.Pipe()
-	go func() {
-		pw.CloseWithError(writeTar(pw, dir))
-	}()
-
-	return &TarReader{pr: pr}, nil
+	return &TarReader{pr: pr, start: func() {
+		go func() {
+			tw := tar.NewWriter(pw)
+			err := writeEntries(tw)
+			if err == nil {
+				err = tw.Close()
+			}
+			pw.CloseWithError(err)
+		}()
+	}}
 }
 
 func (t *TarReader) Read(p []byte) (int, error) {
+	t.startOnce.Do(func() {
+		t.start()
+		t.start = nil
+	})
 	return t.pr.Read(p)
 }
 
-// Close closes the tar reader.
 func (t *TarReader) Close() error {
+	t.startOnce.Do(func() { t.start = nil })
 	return t.pr.Close()
-}
-
-// NewTarReaderFromPaths creates a reader that produces a tar stream from
-// multiple files and/or directories. Each entry is stored with its basename.
-func NewTarReaderFromPaths(paths []string) (*TarReader, error) {
-	for _, p := range paths {
-		if _, err := os.Stat(p); err != nil {
-			return nil, err
-		}
-	}
-
-	pr, pw := io.Pipe()
-	go func() {
-		pw.CloseWithError(writeTarPaths(pw, paths))
-	}()
-
-	return &TarReader{pr: pr}, nil
-}
-
-func writeTarPaths(w io.Writer, paths []string) (retErr error) {
-	tw := tar.NewWriter(w)
-	defer func() {
-		if err := tw.Close(); retErr == nil {
-			retErr = err
-		}
-	}()
-
-	for _, p := range paths {
-		info, err := os.Stat(p)
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			if err := addDirToTar(tw, p); err != nil {
-				return err
-			}
-		} else {
-			if err := addFileToTar(tw, p, info); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func addFileToTar(tw *tar.Writer, path string, info os.FileInfo) error {
-	if !info.Mode().IsRegular() {
-		return nil
-	}
-	header, err := tar.FileInfoHeader(info, "")
-	if err != nil {
-		return err
-	}
-	header.Name = filepath.Base(path)
-	if err := tw.WriteHeader(header); err != nil {
-		return err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(tw, f)
-	if closeErr := f.Close(); closeErr != nil && copyErr == nil {
-		return closeErr
-	}
-	return copyErr
-}
-
-func addDirToTar(tw *tar.Writer, dir string) error {
-	baseDir := filepath.Base(dir)
-	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		name := filepath.ToSlash(filepath.Join(baseDir, rel))
-		if !info.Mode().IsRegular() && !info.IsDir() {
-			return nil
-		}
-		header, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		header.Name = name
-		if err := tw.WriteHeader(header); err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(tw, f)
-		if closeErr := f.Close(); closeErr != nil && copyErr == nil {
-			return closeErr
-		}
-		return copyErr
-	})
-}
-
-func writeTar(w io.Writer, dir string) (retErr error) {
-	tw := tar.NewWriter(w)
-	defer func() {
-		if err := tw.Close(); retErr == nil {
-			retErr = err
-		}
-	}()
-
-	baseDir := filepath.Base(dir)
-
-	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		// Compute relative path.
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		// Prefix with the base directory name.
-		name := filepath.Join(baseDir, rel)
-		name = filepath.ToSlash(name) // normalize to forward slashes
-
-		// Skip the root directory entry itself.
-		if rel == "." {
-			return nil
-		}
-
-		// Security: only regular files and directories; skip sockets, links, and devices.
-		if !info.Mode().IsRegular() && !info.IsDir() {
-			return nil
-		}
-
-		header, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		header.Name = name
-
-		if err := tw.WriteHeader(header); err != nil {
-			return err
-		}
-
-		if info.IsDir() {
-			return nil
-		}
-
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(tw, f)
-		if closeErr := f.Close(); closeErr != nil && copyErr == nil {
-			return closeErr
-		}
-		return copyErr
-	})
 }
 
 // TarInfo holds pre-computed tar stream statistics.
@@ -227,85 +111,205 @@ func (info *TarInfo) addBytes(n uint64) error {
 	return nil
 }
 
+type tarSource struct {
+	root    string // empty for a standalone file
+	entries []tarEntry
+}
+
+type tarInput struct {
+	path  string
+	isDir bool
+}
+
+type tarEntry struct {
+	path   string // relative to the source root for directory entries
+	header tar.Header
+}
+
+func makeTarEntry(path, name string, st os.FileInfo) (tarEntry, error) {
+	header, err := tar.FileInfoHeader(st, "")
+	if err != nil {
+		return tarEntry{}, fmt.Errorf("creating tar header for %q: %w", name, err)
+	}
+	header.Name = filepath.ToSlash(name)
+	return tarEntry{path: path, header: *header}, nil
+}
+
 type headerCounter struct{ bytes uint64 }
 
-func (c *headerCounter) Write(p []byte) (int, error) { c.bytes += uint64(len(p)); return len(p), nil }
-
-// Account for the actual Go TAR serializer, including PAX extension headers.
-func encodedHeaderSize(name string, info os.FileInfo) (uint64, error) {
-	h, err := tar.FileInfoHeader(info, "")
-	if err != nil {
-		return 0, err
-	}
-	h.Name = filepath.ToSlash(name)
-	var c headerCounter
-	w := tar.NewWriter(&c)
-	if err := w.WriteHeader(h); err != nil {
-		return 0, err
-	}
-	return c.bytes, nil
+func (c *headerCounter) Write(p []byte) (int, error) {
+	c.bytes += uint64(len(p))
+	return len(p), nil
 }
 
-// ComputeTarInfo walks paths and returns the exact tar stream size and file count.
-// This matches the output of NewTarReader / NewTarReaderFromPaths.
-func ComputeTarInfo(paths []string) (TarInfo, error) {
-	var info TarInfo
-	for _, p := range paths {
-		st, err := os.Stat(p)
+func scanTarSource(path string, info *TarInfo) (tarSource, error) {
+	var source tarSource
+	st, err := os.Stat(path)
+	if err != nil {
+		return source, err
+	}
+	base := filepath.Base(path)
+	addEntry := func(path, name string, st os.FileInfo) error {
+		// Only regular files and directories. Skip links, sockets, and devices.
+		if !st.Mode().IsRegular() && !st.IsDir() {
+			return nil
+		}
+		entry, err := makeTarEntry(path, name, st)
 		if err != nil {
-			return info, err
+			return err
+		}
+
+		// Count the serialized header, including any PAX extension blocks.
+		var counter headerCounter
+		tw := tar.NewWriter(&counter)
+		if err := tw.WriteHeader(&entry.header); err != nil {
+			return fmt.Errorf("encoding tar header for %q: %w", name, err)
+		}
+		paddedSize := (uint64(entry.header.Size) + 511) &^ uint64(511)
+		if err := info.addBytes(counter.bytes + paddedSize); err != nil {
+			return err
+		}
+		if st.Mode().IsRegular() {
+			info.FileCount++
+		}
+		source.entries = append(source.entries, entry)
+		return nil
+	}
+	if !st.IsDir() {
+		err := addEntry(path, base, st)
+		return source, err
+	}
+
+	source.root = path
+	err = walkTarDirectory(path, addEntry)
+	return source, err
+}
+
+func walkTarDirectory(path string, visit func(rel, name string, st os.FileInfo) error) error {
+	base := filepath.Base(path)
+	return filepath.Walk(path, func(entryPath string, st os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if entryPath == path {
+			return nil // skip the root directory entry
+		}
+		rel, err := filepath.Rel(path, entryPath)
+		if err != nil {
+			return err
+		}
+		return visit(rel, filepath.Join(base, rel), st)
+	})
+}
+
+func (input tarInput) streamTo(tw *tar.Writer) error {
+	open := os.Open
+	writeEntry := func(path, name string, st os.FileInfo) error {
+		if !st.Mode().IsRegular() && !st.IsDir() {
+			return nil
+		}
+		entry, err := makeTarEntry(path, name, st)
+		if err != nil {
+			return err
+		}
+		return entry.writeTo(tw, open, true)
+	}
+	if !input.isDir {
+		st, err := os.Stat(input.path)
+		if err != nil {
+			return err
 		}
 		if st.IsDir() {
-			if err := tarInfoDir(p, &info); err != nil {
-				return info, err
-			}
-		} else if st.Mode().IsRegular() {
-			info.FileCount++
-			n, err := encodedHeaderSize(filepath.Base(p), st)
-			if err != nil {
-				return TarInfo{}, err
-			}
-			if err := info.addBytes(n); err != nil {
-				return TarInfo{}, err
-			}
-			if err := info.addBytes((uint64(st.Size()) + 511) &^ uint64(511)); err != nil {
-				return TarInfo{}, err
-			}
+			return fmt.Errorf("source %q became a directory", input.path)
 		}
+		return writeEntry(input.path, filepath.Base(input.path), st)
 	}
-	err := info.addBytes(1024) // end-of-archive marker
-	return info, err
+
+	root, err := os.OpenRoot(input.path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	open = root.Open
+	return walkTarDirectory(input.path, writeEntry)
 }
 
-func tarInfoDir(dir string, info *TarInfo) error {
-	return filepath.Walk(dir, func(path string, fi os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil // root directory skipped, matching writeTar
-		}
-		if fi.IsDir() || fi.Mode().IsRegular() {
-			n, err := encodedHeaderSize(filepath.Join(filepath.Base(dir), rel), fi)
-			if err != nil {
-				return err
-			}
-			if err := info.addBytes(n); err != nil {
-				return err
-			}
-		}
-		if fi.Mode().IsRegular() {
-			info.FileCount++
-			if err := info.addBytes((uint64(fi.Size()) + 511) &^ uint64(511)); err != nil {
-				return err
-			}
-		}
+func (source tarSource) writeTo(tw *tar.Writer) error {
+	if len(source.entries) == 0 {
 		return nil
-	})
+	}
+	open := os.Open
+	if source.root != "" {
+		// Keep file reads within the selected directory if paths are replaced
+		// between the scan and the transfer.
+		root, err := os.OpenRoot(source.root)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		open = root.Open
+	}
+	for i := range source.entries {
+		entry := &source.entries[i]
+		if err := entry.writeTo(tw, open, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (entry *tarEntry) writeTo(tw *tar.Writer, open func(string) (*os.File, error), streaming bool) error {
+	if err := entry.write(tw, open, streaming); err != nil {
+		return fmt.Errorf("archiving %q: %w", entry.header.Name, err)
+	}
+	return nil
+}
+
+func (entry *tarEntry) write(tw *tar.Writer, open func(string) (*os.File, error), streaming bool) (retErr error) {
+	if entry.header.Typeflag == tar.TypeDir {
+		return tw.WriteHeader(&entry.header)
+	}
+
+	f, err := open(entry.path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := f.Close(); retErr == nil {
+			retErr = err
+		}
+	}()
+
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("source is no longer a regular file")
+	}
+	header := &entry.header
+	var data io.Reader = f
+	if streaming {
+		header, err = tar.FileInfoHeader(st, "")
+		if err != nil {
+			return err
+		}
+		header.Name = entry.header.Name
+		// The file header commits this length. Any bytes appended later are
+		// outside this entry; a short read still aborts the archive.
+		data = io.LimitReader(f, header.Size)
+	} else if st.Size() != header.Size {
+		return fmt.Errorf("source file changed size after scanning (was %d bytes, now %d)", entry.header.Size, st.Size())
+	}
+
+	if err := tw.WriteHeader(header); err != nil {
+		return err
+	}
+	n, err := io.Copy(tw, data)
+	if errors.Is(err, tar.ErrWriteTooLong) || (err == nil && n != header.Size) {
+		return fmt.Errorf("source file changed size while reading (expected %d bytes)", header.Size)
+	}
+	return err
 }
 
 const (
