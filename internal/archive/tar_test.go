@@ -17,12 +17,12 @@ import (
 func TestStreamingTarReaderFileSizeChanges(t *testing.T) {
 	// Use more data than the copy buffer so the writer cannot read the entire
 	// file before it blocks waiting for the payload to be consumed.
-	contents := bytes.Repeat([]byte("data"), 64<<10)
+	contents := bytes.Repeat([]byte("data"), 128<<10)
 	for _, change := range []struct {
 		name string
 		size int64
 	}{
-		{name: "grow", size: 512 << 10},
+		{name: "grow", size: 1 << 20},
 		{name: "shrink", size: 2},
 	} {
 		t.Run(change.name, func(t *testing.T) {

@@ -61,8 +61,10 @@ func NewStreamingTarReader(paths []string) (*TarReader, error) {
 		inputs = append(inputs, tarInput{path: path, isDir: st.IsDir()})
 	}
 	return newTarReader(func(tw *tar.Writer) error {
+		// Reuse one buffer across files and send larger writes through the pipe.
+		copyBuffer := make([]byte, 256*1024)
 		for _, input := range inputs {
-			if err := input.streamTo(tw); err != nil {
+			if err := input.streamTo(tw, copyBuffer); err != nil {
 				return err
 			}
 		}
@@ -202,7 +204,7 @@ func walkTarDirectory(path string, visit func(rel, name string, st os.FileInfo) 
 	})
 }
 
-func (input tarInput) streamTo(tw *tar.Writer) error {
+func (input tarInput) streamTo(tw *tar.Writer, copyBuffer []byte) error {
 	open := os.Open
 	writeEntry := func(path, name string, st os.FileInfo) error {
 		if !st.Mode().IsRegular() && !st.IsDir() {
@@ -212,7 +214,7 @@ func (input tarInput) streamTo(tw *tar.Writer) error {
 		if err != nil {
 			return err
 		}
-		return entry.writeTo(tw, open, true)
+		return entry.writeTo(tw, open, copyBuffer)
 	}
 	if !input.isDir {
 		st, err := os.Stat(input.path)
@@ -251,21 +253,22 @@ func (source tarSource) writeTo(tw *tar.Writer) error {
 	}
 	for i := range source.entries {
 		entry := &source.entries[i]
-		if err := entry.writeTo(tw, open, false); err != nil {
+		if err := entry.writeTo(tw, open, nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (entry *tarEntry) writeTo(tw *tar.Writer, open func(string) (*os.File, error), streaming bool) error {
-	if err := entry.write(tw, open, streaming); err != nil {
+func (entry *tarEntry) writeTo(tw *tar.Writer, open func(string) (*os.File, error), streamBuffer []byte) error {
+	if err := entry.write(tw, open, streamBuffer); err != nil {
 		return fmt.Errorf("archiving %q: %w", entry.header.Name, err)
 	}
 	return nil
 }
 
-func (entry *tarEntry) write(tw *tar.Writer, open func(string) (*os.File, error), streaming bool) (retErr error) {
+// A non-nil streamBuffer selects streaming mode and is shared by its entries.
+func (entry *tarEntry) write(tw *tar.Writer, open func(string) (*os.File, error), streamBuffer []byte) (retErr error) {
 	if entry.header.Typeflag == tar.TypeDir {
 		return tw.WriteHeader(&entry.header)
 	}
@@ -289,7 +292,7 @@ func (entry *tarEntry) write(tw *tar.Writer, open func(string) (*os.File, error)
 	}
 	header := &entry.header
 	var data io.Reader = f
-	if streaming {
+	if streamBuffer != nil {
 		header, err = tar.FileInfoHeader(st, "")
 		if err != nil {
 			return err
@@ -305,7 +308,7 @@ func (entry *tarEntry) write(tw *tar.Writer, open func(string) (*os.File, error)
 	if err := tw.WriteHeader(header); err != nil {
 		return err
 	}
-	n, err := io.Copy(tw, data)
+	n, err := io.CopyBuffer(tw, data, streamBuffer)
 	if errors.Is(err, tar.ErrWriteTooLong) || (err == nil && n != header.Size) {
 		return fmt.Errorf("source file changed size while reading (expected %d bytes)", header.Size)
 	}
