@@ -56,6 +56,7 @@ import {
 import { log } from "./log";
 import { createTar, type TarArchive } from "./tar";
 import { showQRModal, closeQRModal } from "./qr";
+import { ResumableSender, SignalError } from "./resumable-sender";
 
 const MULTI_FILE_ARCHIVE_NAME = "sp2p-received-folder.tar";
 
@@ -71,6 +72,7 @@ function waitForWithErrors(
   if (sigClient.closed) {
     return Promise.reject(new Error(`Connection closed while waiting for ${type}`));
   }
+  if (sigClient.peerLeft) return Promise.reject(new Error("Peer disconnected"));
   return new Promise((resolve, reject) => {
     let settled = false;
     const cleanup = () => {
@@ -86,7 +88,11 @@ function waitForWithErrors(
     const onMain = (env: Envelope) => { cleanup(); resolve(env); };
     const onError = (env: Envelope) => {
       cleanup();
-      reject(new Error(env.payload?.message || env.payload?.code || "Server error"));
+      reject(new SignalError(
+        env.payload?.message || env.payload?.code || "Server error",
+        env.payload?.code,
+        env.payload?.retryAfterMs,
+      ));
     };
     const onPeerLeft = () => { cleanup(); reject(new Error("Peer disconnected")); };
     const onClose = () => { cleanup(); reject(new Error(`Connection closed while waiting for ${type}`)); };
@@ -97,6 +103,96 @@ function waitForWithErrors(
     sigClient.on("_closed", onClose);
     sigClient.on("_error", onClose);
   });
+}
+
+// "3:45 PM", with the date added when the link outlives today.
+function formatLinkExpiry(expiresAtMs: number): string {
+  const when = new Date(expiresAtMs);
+  const time = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (when.toDateString() === new Date().toDateString()) return time;
+  return `${when.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+const SENDER_RECONNECT_LIMIT_MS = 10 * 60 * 1000;
+// A just-restarted server hints that unknown sessions may still be restoring;
+// a wrong or finished code must not keep the receiver waiting that long.
+const NOT_FOUND_RETRY_LIMIT_MS = 90 * 1000;
+// An unreachable server is not evidence the sender is coming back.
+const CONNECT_RETRY_LIMIT_MS = 60 * 1000;
+
+type JoinWait = "sender" | "lookup" | "network";
+
+// Connect and join. While the sender is reconnecting (its link is held, but
+// no one is attached), the server answers with a retryable error and closes
+// the socket, so each retry opens a fresh connection and re-sends the join.
+async function connectAndJoin(
+  sessionId: string,
+  onWaiting: (kind: JoinWait) => void,
+): Promise<{ client: SignalClient; welcome: Envelope }> {
+  const deadline = Date.now() + SENDER_RECONNECT_LIMIT_MS;
+  let failureDelay = 2_000;
+  let notFoundSince = 0;
+  let connectFailSince = 0;
+  let sawSenderReconnecting = false;
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  // Connection failures: 60 s unless the sender was seen reconnecting, which
+  // proves the link is alive and extends them to the full window.
+  const connectFailureExpired = () => {
+    connectFailSince ||= Date.now();
+    return sawSenderReconnecting
+      ? Date.now() >= deadline
+      : Date.now() - connectFailSince >= CONNECT_RETRY_LIMIT_MS;
+  };
+  for (;;) {
+    let client: SignalClient;
+    try {
+      client = await SignalClient.connect(getWsUrl());
+    } catch (err) {
+      // Dial failure, including a server that is draining (HTTP 503).
+      if (connectFailureExpired()) throw err;
+      onWaiting("network");
+      await sleep(failureDelay);
+      failureDelay = Math.min(failureDelay * 2, 15_000);
+      continue;
+    }
+    try {
+      client.send("join", { version: PROTOCOL_VERSION, sessionId, clientType: "browser" });
+      return { client, welcome: await waitForWithErrors(client, "welcome") };
+    } catch (err) {
+      client.close();
+      let wait: number;
+      let kind: JoinWait;
+      if (err instanceof SignalError) {
+        // The server answered, so any earlier outage is over: a later one
+        // gets its own connection-failure allowance.
+        connectFailSince = 0;
+        // session_not_found is retryable only when the server says so (it
+        // does shortly after a restart, while links are being restored).
+        const retryable = err.code === "sender_reconnecting" ||
+          (err.code === "session_not_found" && !!err.retryAfterMs);
+        if (!retryable) throw err;
+        wait = Math.min(15_000, Math.max(1_000, err.retryAfterMs || 2_000));
+        if (err.code === "session_not_found") {
+          notFoundSince ||= Date.now();
+          if (Date.now() - notFoundSince >= NOT_FOUND_RETRY_LIMIT_MS) throw err;
+          kind = "lookup";
+        } else {
+          sawSenderReconnecting = true;
+          if (Date.now() >= deadline) throw new Error("The sender did not reconnect in time.");
+          kind = "sender";
+        }
+      } else if ((err as Error).message.startsWith("Connection closed")) {
+        if (connectFailureExpired()) throw err;
+        wait = failureDelay;
+        failureDelay = Math.min(failureDelay * 2, 15_000);
+        kind = "network";
+      } else {
+        throw err;
+      }
+      onWaiting(kind);
+      await sleep(wait);
+    }
+  }
 }
 
 // Determine WebSocket URL from page location.
@@ -137,7 +233,7 @@ async function establishP2PWithRetry(
       return await establishWebRTC(sigClient, isSender, (_method, _state, detail) => { if (detail) onStage(detail); }, undefined, 15000, stun);
     } catch (err) {
       log(`P2P attempt 1 failed: ${(err as Error).message}`);
-      if (watch.state === "left" || sigClient.closed) {
+      if (watch.state === "left" || sigClient.closed || sigClient.peerLeft) {
         throw new Error("Peer disconnected");
       }
       // Fall through to relay retry if TURN available.
@@ -571,6 +667,11 @@ async function initSend(): Promise<void> {
 
     let sigClient: SignalClient | null = null;
     let pc: RTCPeerConnection | null = null;
+    let sender: ResumableSender | null = null;
+    let paired = false;
+    // Tab close before pairing ends the link instead of leaving it open.
+    // A bfcache-bound page keeps its state; on restore the dead socket resumes.
+    const onPageHide = (event: PageTransitionEvent) => { if (!event.persisted) sender?.closeLink("cancel"); };
 
     try {
       if (!isSingleFile) {
@@ -582,14 +683,14 @@ async function initSend(): Promise<void> {
       log("generating encryption seed");
       const { encoded: seedEncoded, raw: seedRaw } = generateTransferSeed(legacyCrypto.checked);
 
-      // Step 2: Connect to signaling server.
+      // Steps 2-3: Connect to the signaling server and register the session.
       setStepStatus($(".step-connect"), "active");
-      sigClient = await SignalClient.connect(getWsUrl());
+      const opened = await ResumableSender.open(getWsUrl(), { version: PROTOCOL_VERSION, clientType: "browser" });
+      sender = opened.sender;
+      const welcome = opened.welcome;
+      sigClient = sender.client;
+      window.addEventListener("pagehide", onPageHide);
       setStepStatus($(".step-connect"), "done");
-
-      // Step 3: Register session.
-      sigClient.send("hello", { version: PROTOCOL_VERSION, clientType: "browser" });
-      const welcome = await waitForWithErrors(sigClient, "welcome");
       const sessionId = welcome.payload.sessionId;
       const serverIceServers: ICEServerConfig[] | undefined =
         welcome.payload.iceServers;
@@ -607,7 +708,7 @@ async function initSend(): Promise<void> {
         const metaJSON = new TextEncoder().encode(JSON.stringify(fileInfoMeta));
         const encBlob = await encryptFileInfo(seedRaw, metaJSON);
         const b64 = bytesToBase64(encBlob);
-        sigClient.send("file-info", { data: b64 });
+        sender.setFileInfo({ data: b64 });
       } catch {}
 
       // Show share links.
@@ -620,6 +721,12 @@ async function initSend(): Promise<void> {
       shareCli.textContent = `sp2p receive -server ${origin} ${code}`;
       shareAgent.textContent = `AI Agent: Please receive file session ${code} using ${origin}/llm`;
       show(shareDisplay);
+      if (sender.linkExpiresAt > 0) {
+        const expiry = document.createElement("p");
+        expiry.className = "share-expiry";
+        expiry.textContent = `Link works until ${formatLinkExpiry(sender.linkExpiresAt)}`;
+        shareDisplay.appendChild(expiry);
+      }
 
       // Wire up QR button.
       const shareUrlText = `${origin}/r#${code}`;
@@ -631,10 +738,17 @@ async function initSend(): Promise<void> {
       // Step 4: Wait for receiver.
       setStepStatus($(".step-wait"), "active");
       statusText.textContent = "Waiting for receiver... Keep this tab open.";
-      // The server keeps a live sender's session for up to an hour, so wait
-      // that long. A closed socket rejects sooner; the backstop covers a
-      // socket that died without a close event reaching the browser.
-      await sigClient.waitFor("peer-joined", 61 * 60 * 1000);
+      // A resumable link survives socket drops until it expires; against a
+      // server without resume, a dropped socket ends the wait as before.
+      const waiting = "Waiting for receiver... Keep this tab open.";
+      const peer = await sender.waitForPeer(state => {
+        statusText.textContent = state === "reconnecting"
+          ? "Reconnecting to the server… the link still works."
+          : waiting;
+      });
+      sigClient = peer.client;
+      paired = true;
+      window.removeEventListener("pagehide", onPageHide);
       // Joining claims the one-use session; the code cannot admit another peer.
       shareDisplay.remove();
       statusText.textContent = "Exchanging encryption keys...";
@@ -655,6 +769,7 @@ async function initSend(): Promise<void> {
       const { keys, kemCiphertext } = await deriveSenderKeys(
         kp.privateKey, seedRaw, sessionId, myPub, peerPub, cryptoMsg.payload.mlkem768,
       );
+      if (sigClient.peerLeft) throw new Error("Peer disconnected");
       sigClient.send("crypto", { publicKey: bytesToBase64(myPub), mlkem768: kemCiphertext, parallelWebRTC: true });
       setStepStatus($(".step-crypto"), "done");
 
@@ -712,6 +827,7 @@ async function initSend(): Promise<void> {
 
       // Close signaling — no longer needed after P2P + key confirmation.
       log("closing signaling connection (P2P established)");
+      sender.closeLink("done");
       sigClient.close();
 
       // Start heartbeat for peer liveness detection over P2P.
@@ -774,7 +890,10 @@ async function initSend(): Promise<void> {
       statusText.textContent = "";
       showError(stepsContainer, (err as Error).message);
     } finally {
+      window.removeEventListener("pagehide", onPageHide);
+      if (!paired) sender?.closeLink("cancel");
       pc?.close();
+      sender?.dispose();
       sigClient?.close();
     }
   }
@@ -907,13 +1026,20 @@ async function initReceive(): Promise<void> {
     });
     confirmContainer.remove();
     show(stepsContainer);
-    sigClient = await SignalClient.connect(getWsUrl());
-    setStepStatus($(".step-connect"), "done");
 
     // Join session and wait for welcome (or error).
+    const joined = await connectAndJoin(sessionId, kind => {
+      statusText.textContent = kind === "lookup"
+        ? "Looking for the sender… waiting."
+        : kind === "network"
+          ? "Can't reach the server… retrying."
+          : "The sender is reconnecting… waiting.";
+    });
+    sigClient = joined.client;
+    statusText.textContent = "";
+    setStepStatus($(".step-connect"), "done");
     setStepStatus($(".step-join"), "active");
-    sigClient.send("join", { version: PROTOCOL_VERSION, sessionId, clientType: "browser" });
-    const welcomeEnv = await waitForWithErrors(sigClient, "welcome");
+    const welcomeEnv = joined.welcome;
     const receiverIceServers: ICEServerConfig[] | undefined = welcomeEnv.payload?.iceServers;
     const receiverTurnAvailable: boolean = !!welcomeEnv.payload?.turnAvailable;
     log(`joined session: ${receiverIceServers?.length ?? 0} ICE servers, TURN available: ${receiverTurnAvailable}`);
@@ -940,6 +1066,7 @@ async function initReceive(): Promise<void> {
     const keys = await deriveReceiverKeys(
       kp.privateKey, seedRaw, sessionId, peerPub, myPub, kemKeyPair, cryptoMsg.payload.mlkem768,
     );
+    if (sigClient.peerLeft) throw new Error("Peer disconnected");
     setStepStatus($(".step-crypto"), "done");
 
     // Show verification code so both sides can confirm the connection.

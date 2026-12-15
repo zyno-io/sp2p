@@ -86,6 +86,10 @@ export function establishWebRTC(
   abort?: AbortSignal
 ): Promise<WebRTCResult> {
   return new Promise((resolve, reject) => {
+    if (sigClient.peerLeft) {
+      reject(new Error("Peer disconnected"));
+      return;
+    }
     onStatus?.("WebRTC", "trying", "ICE gathering...");
 
     // Track exactly the handlers THIS attempt registers, so cleanup removes

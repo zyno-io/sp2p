@@ -26,6 +26,7 @@ export class SignalClient {
   private held: Envelope[] = [];
   private flushQueued = false;
   private _closed = false;
+  private _peerLeft = false;
 
   constructor(ws: WebSocket) {
     this.ws = ws;
@@ -151,7 +152,13 @@ export class SignalClient {
     return this._closed;
   }
 
+  // True once a peer-left arrived, whether or not anything was listening.
+  get peerLeft(): boolean {
+    return this._peerLeft;
+  }
+
   private dispatch(env: Envelope): void {
+    if (env.type === "peer-left") this._peerLeft = true;
     // Snapshot handler arrays so handlers can safely remove themselves during dispatch.
     const handlers = [...(this.handlers.get(env.type) || [])];
     if (!handlers.length && HELD_TYPES.has(env.type)) {

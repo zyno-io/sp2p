@@ -30,6 +30,8 @@ export interface RelaySignal {
   send(type: string, payload?: any): void;
   discardHeld(types?: string[]): void;
   readonly closed: boolean;
+  // Sticky: a peer-left that arrived before anyone subscribed.
+  readonly peerLeft?: boolean;
 }
 
 // PeerDeclinedRelayError reports that the peer sent relay-denied (or is an
@@ -79,6 +81,7 @@ export class RelayConsentWatch {
     this.bind("peer-left", () => this.handleLeft());
     this.bind("_closed", () => this.handleClosed());
     this.bind("_error", () => this.handleClosed());
+    if (sig.peerLeft) this.handleLeft();
   }
 
   private bind(type: string, fn: (env: Envelope) => void): void {
