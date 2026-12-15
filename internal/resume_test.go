@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/zyno-io/sp2p/internal/crypto"
 	"github.com/zyno-io/sp2p/internal/flow"
 	"github.com/zyno-io/sp2p/internal/server"
+	"github.com/zyno-io/sp2p/internal/signal"
 	"github.com/zyno-io/sp2p/internal/transfer"
 )
 
@@ -30,6 +32,7 @@ type cuttableProxy struct {
 	mu     sync.Mutex
 	conns  []net.Conn
 	downTo time.Time
+	s2c    bytes.Buffer // bytes seen flowing server -> client
 }
 
 func newCuttableProxy(t *testing.T, target string) *cuttableProxy {
@@ -66,6 +69,27 @@ func (p *cuttableProxy) Cut(down time.Duration) {
 	p.closeAll()
 }
 
+type proxyRecorder struct{ p *cuttableProxy }
+
+func (r proxyRecorder) Write(b []byte) (int, error) {
+	r.p.mu.Lock()
+	r.p.s2c.Write(b)
+	r.p.mu.Unlock()
+	return len(b), nil
+}
+
+// lastResumeToken returns the newest resume token seen in a server Welcome.
+// Server frames are unmasked, uncompressed text, so it can be read off the wire.
+func (p *cuttableProxy) lastResumeToken() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m := regexp.MustCompile(`"resumeToken":"([^"]+)"`).FindAllSubmatch(p.s2c.Bytes(), -1)
+	if len(m) == 0 {
+		return ""
+	}
+	return string(m[len(m)-1][1])
+}
+
 func (p *cuttableProxy) serve() {
 	for {
 		c, err := p.ln.Accept()
@@ -88,7 +112,10 @@ func (p *cuttableProxy) serve() {
 		p.conns = append(p.conns, c, up)
 		p.mu.Unlock()
 		go func() { io.Copy(up, c); up.Close() }()
-		go func() { io.Copy(c, up); c.Close() }()
+		go func() {
+			io.Copy(c, io.TeeReader(up, proxyRecorder{p}))
+			c.Close()
+		}()
 	}
 }
 
@@ -169,7 +196,7 @@ func TestResume_SenderSurvivesSocketCutAndReceiverRetries(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("no transfer code")
 	}
-	sessionBefore, _, err := crypto.ParseCode(code)
+	sessionID, _, err := crypto.ParseCode(code)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +244,33 @@ func TestResume_SenderSurvivesSocketCutAndReceiverRetries(t *testing.T) {
 	if len(rStates) != 1 || rStates[0] != flow.SignalingSenderReconnecting {
 		t.Errorf("receiver states = %v", rStates)
 	}
-	if sessionAfter, _, _ := crypto.ParseCode(code); sessionAfter != sessionBefore {
-		t.Errorf("session changed: %s -> %s", sessionBefore, sessionAfter)
+
+	// The sender must have ended the link with close{done} after P2P was up:
+	// a later resume with its last token is refused as link_closed.
+	token := proxy.lastResumeToken()
+	if token == "" {
+		t.Fatal("no resume token seen on the wire")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		rc, err := signal.Connect(ctx, direct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc.Send(ctx, signal.TypeResume, signal.Resume{Version: signal.ProtocolVersion, SessionID: sessionID, Token: token})
+		env := <-rc.Incoming
+		rc.Close()
+		if env != nil && env.Type == signal.TypeError {
+			var e signal.Error
+			env.ParsePayload(&e)
+			if e.Code != signal.ErrCodeLinkClosed {
+				t.Fatalf("resume after completion: error %s, want link_closed", e.Code)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("link was never closed by the sender (no close{done})")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

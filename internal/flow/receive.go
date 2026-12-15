@@ -110,14 +110,13 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	// A failed write is not fatal yet: the server may have rejected the join
 	// and closed the socket, and its error envelope is still readable.
 	var cryptoSendErr error
-	sendCrypto := func(c *signal.Client) error {
+	sendCrypto := func(c *signal.Client) {
 		cryptoSendErr = c.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{
 			PublicKey:      kp.Public,
 			MLKEM768:       kp.KEMPublic,
 			ParallelTCPV3:  cfg.Parallel != 1,
 			ParallelWebRTC: cfg.Parallel != 1,
 		})
-		return nil
 	}
 	sendCrypto(sigClient)
 	var reconnectDeadline time.Time // set when the sender first reports reconnecting
@@ -172,7 +171,9 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 					h.OnError("Server returned an invalid error")
 					return nil, fmt.Errorf("server error (malformed payload)")
 				}
-				if e.Code == signal.ErrCodeSenderReconnecting {
+				// session_not_found with a retry hint means the server just
+				// restarted and the sender may still resume.
+				if e.Code == signal.ErrCodeSenderReconnecting || (e.Code == signal.ErrCodeSessionNotFound && e.RetryAfterMs > 0) {
 					// The sender's link is alive but its socket dropped; the
 					// server closed ours. Retry the join until it returns.
 					if reconnectDeadline.IsZero() {
@@ -180,18 +181,20 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 						h.OnVerbose("sender is reconnecting; retrying join")
 						signalingState(h, SignalingSenderReconnecting)
 					}
-					if time.Now().Before(reconnectDeadline) {
-						next, err := redialSender(ctx, dial, sendCrypto, e, reconnectDeadline)
-						if err != nil {
-							if ctx.Err() == nil {
-								h.OnError("Cannot reach signaling server — check your connection")
-							}
-							return nil, err
-						}
-						sigClient.Close()
-						sigClient = next
-						continue
+					if !time.Now().Before(reconnectDeadline) {
+						h.OnError("The sender did not reconnect in time.")
+						return nil, signalingError(e)
 					}
+					next, err := redialSender(ctx, dial, sendCrypto, e, reconnectDeadline)
+					if err != nil {
+						if ctx.Err() == nil {
+							h.OnError("Cannot reach signaling server — check your connection")
+						}
+						return nil, err
+					}
+					sigClient.Close()
+					sigClient = next
+					continue
 				}
 				switch e.Code {
 				case signal.ErrCodeSessionNotFound:
@@ -566,7 +569,7 @@ func senderRetryDelay(retryAfterMs int) time.Duration {
 // redialSender waits out the sender's reconnect, then dials, re-joins and
 // re-sends the public key, retrying dial failures (the server may itself be
 // restarting) until the deadline.
-func redialSender(ctx context.Context, dial func() (*signal.Client, error), sendCrypto func(*signal.Client) error, e signal.Error, deadline time.Time) (*signal.Client, error) {
+func redialSender(ctx context.Context, dial func() (*signal.Client, error), sendCrypto func(*signal.Client), e signal.Error, deadline time.Time) (*signal.Client, error) {
 	delay := senderRetryDelay(e.RetryAfterMs)
 	for {
 		select {
@@ -576,10 +579,8 @@ func redialSender(ctx context.Context, dial func() (*signal.Client, error), send
 		}
 		c, err := dial()
 		if err == nil {
-			if err = sendCrypto(c); err == nil {
-				return c, nil
-			}
-			c.Close()
+			sendCrypto(c)
+			return c, nil
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

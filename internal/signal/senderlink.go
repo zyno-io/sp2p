@@ -37,6 +37,12 @@ var (
 	resumeReplyTimeout = 15 * time.Second
 	// cancelCloseTimeout bounds the best-effort close{cancel} write.
 	cancelCloseTimeout = time.Second
+	// cancelResumeTimeout bounds the resume + close{cancel} made when the
+	// user cancels while the link is disconnected.
+	cancelResumeTimeout = 2 * time.Second
+	// stableAfter is how long a resumed connection must stay up before the
+	// reconnect backoff resets.
+	stableAfter = 30 * time.Second
 )
 
 // ServerError is an error envelope received from the signaling server.
@@ -62,8 +68,11 @@ type SenderLink struct {
 	client    *Client
 	sessionID string
 	token     string
-	expiresAt time.Time
+	expiresAt time.Time // local-clock deadline derived from server time
 	fileInfo  *FileInfo
+	welcome   *Welcome  // most recent Welcome
+	resumedAt time.Time // when the current connection was established
+	stable    bool      // previous connection stayed up long enough
 }
 
 // OpenSenderLink connects, registers a resumable session and returns the
@@ -91,10 +100,10 @@ func OpenSenderLink(ctx context.Context, serverURL string, hello Hello, onState 
 		client:    client,
 		sessionID: welcome.SessionID,
 		token:     welcome.ResumeToken,
+		resumedAt: time.Now(),
+		stable:    true,
 	}
-	if welcome.LinkExpiresAt > 0 {
-		l.expiresAt = time.Unix(welcome.LinkExpiresAt, 0)
-	}
+	l.applyWelcomeLocked(welcome)
 	return l, welcome, nil
 }
 
@@ -136,6 +145,30 @@ func serverError(env *Envelope) error {
 		return fmt.Errorf("server error (malformed payload)")
 	}
 	return &ServerError{Code: e.Code, Message: e.Message, RetryAfterMs: e.RetryAfterMs}
+}
+
+// applyWelcomeLocked records a Welcome. The link deadline is derived from the
+// server's clock (ServerTime) so local clock skew does not matter.
+func (l *SenderLink) applyWelcomeLocked(w *Welcome) {
+	l.welcome = w
+	if w.ResumeToken != "" {
+		l.token = w.ResumeToken
+	}
+	if w.LinkExpiresAt > 0 {
+		if w.ServerTime > 0 {
+			l.expiresAt = time.Now().Add(time.Duration(w.LinkExpiresAt-w.ServerTime) * time.Second)
+		} else {
+			l.expiresAt = time.Unix(w.LinkExpiresAt, 0)
+		}
+	}
+}
+
+// Welcome returns the most recent Welcome (initial or from the last resume).
+// Use it for ICE servers and TURN availability after WaitForPeer returns.
+func (l *SenderLink) Welcome() *Welcome {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.welcome
 }
 
 // Client returns the current signaling client. It changes after a reconnect.
@@ -238,8 +271,18 @@ func (l *SenderLink) setState(state string) {
 // reconnect resumes the session on a fresh socket, retrying with backoff.
 func (l *SenderLink) reconnect(ctx context.Context) error {
 	l.setState("reconnecting")
+	l.mu.Lock()
+	// A connection that dropped quickly after its resume is not healthy:
+	// keep backing off instead of retrying immediately.
+	l.stable = l.stable || time.Since(l.resumedAt) >= stableAfter
+	stable := l.stable
+	l.mu.Unlock()
 	backoff := reconnectBase
-	var wait time.Duration // first attempt is immediate
+	var wait time.Duration // first attempt is immediate only after a stable connection
+	if !stable {
+		wait = time.Duration(rand.Int64N(int64(backoff) + 1))
+		backoff = min(backoff*2, reconnectMax)
+	}
 	for {
 		if wait > 0 {
 			t := time.NewTimer(wait)
@@ -247,6 +290,7 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 			case <-t.C:
 			case <-ctx.Done():
 				t.Stop()
+				l.cancelWhileDisconnected()
 				return ctx.Err()
 			}
 		}
@@ -258,10 +302,14 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 		}
 		retryAfter, err := l.tryResume(ctx)
 		if err == nil {
+			l.mu.Lock()
+			l.stable = false
+			l.mu.Unlock()
 			l.setState("reconnected")
 			return nil
 		}
 		if ctx.Err() != nil {
+			l.cancelWhileDisconnected()
 			return ctx.Err()
 		}
 		var se *ServerError
@@ -274,6 +322,17 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 		}
 		backoff = min(backoff*2, reconnectMax)
 	}
+}
+
+// cancelWhileDisconnected makes one best-effort resume followed by
+// close{cancel}, so receivers do not wait out the grace period after Ctrl-C.
+func (l *SenderLink) cancelWhileDisconnected() {
+	ctx, cancel := context.WithTimeout(context.Background(), cancelResumeTimeout)
+	defer cancel()
+	if _, err := l.tryResume(ctx); err != nil {
+		return
+	}
+	_ = l.Client().Send(ctx, TypeClose, Close{Reason: CloseReasonCancel})
 }
 
 func retryableCode(code string) bool {
@@ -325,12 +384,8 @@ func (l *SenderLink) tryResume(ctx context.Context) (time.Duration, error) {
 	l.mu.Lock()
 	old := l.client
 	l.client = c
-	if w.ResumeToken != "" {
-		l.token = w.ResumeToken
-	}
-	if w.LinkExpiresAt > 0 {
-		l.expiresAt = time.Unix(w.LinkExpiresAt, 0)
-	}
+	l.resumedAt = time.Now()
+	l.applyWelcomeLocked(w)
 	fi := l.fileInfo
 	l.mu.Unlock()
 	old.Close()

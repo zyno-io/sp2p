@@ -111,6 +111,10 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	if err != nil {
 		return senderLinkError(err, h)
 	}
+	// A resume may have refreshed ICE servers and TURN availability.
+	welcome = link.Welcome()
+	iceServers = welcome.ICEServers
+	turnAvailable = welcome.TURNAvailable
 	peerClientType = pj.ClientType
 	h.OnVerbose(fmt.Sprintf("peer joined (clientType=%s)", peerClientType))
 	h.OnPhaseChanged(PhasePeerJoined)

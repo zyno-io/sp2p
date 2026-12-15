@@ -50,11 +50,15 @@ func TestSenderLink_ResumeAgainstRealServer(t *testing.T) {
 		_, pj, err := link.WaitForPeer(ctx)
 		done <- result{pj, err}
 	}()
-	if s := <-states; s != "reconnecting" {
-		t.Fatalf("state = %s", s)
-	}
-	if s := <-states; s != "reconnected" {
-		t.Fatalf("state = %s", s)
+	for _, want := range []string{"reconnecting", "reconnected"} {
+		select {
+		case s := <-states:
+			if s != want {
+				t.Fatalf("state = %s, want %s", s, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timed out waiting for state %s", want)
+		}
 	}
 
 	rc, err := signal.Connect(ctx, wsURL)

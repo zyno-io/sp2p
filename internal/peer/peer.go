@@ -183,6 +183,7 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 		if err != nil {
 			return nil, mapLinkError(err)
 		}
+		welcome = *link.Welcome() // a resume may have refreshed ICE/TURN info
 		exchange, joinedType, err := waitKeyExchange(ctx, client, pj.ClientType)
 		if err != nil {
 			return nil, err
@@ -280,6 +281,10 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 func mapLinkError(err error) error {
 	var se *signal.ServerError
 	if errors.As(err, &se) {
+		switch se.Code {
+		case signal.ErrCodeResumeRejected, signal.ErrCodeSessionIDTaken:
+			return fmt.Errorf("the server no longer recognizes this link (it may have restarted without its saved key); start a new transfer")
+		}
 		if se.Code == signal.ErrCodeVersionMismatch {
 			return fmt.Errorf("unsupported signaling protocol; upgrade the peer/server")
 		}
@@ -342,7 +347,7 @@ func joinSession(ctx context.Context, cfg Config, sessionID string, logf func(st
 			delay = min(max(time.Duration(rec.retryAfterMs)*time.Millisecond, time.Second), 15*time.Second)
 		}
 		if !time.Now().Add(delay).Before(deadline) {
-			return nil, signal.Welcome{}, err
+			return nil, signal.Welcome{}, fmt.Errorf("the sender did not reconnect in time")
 		}
 		if err := sleepCtx(ctx, delay); err != nil {
 			return nil, signal.Welcome{}, err
@@ -369,7 +374,7 @@ func waitWelcome(ctx context.Context, client *signal.Client) (signal.Welcome, er
 		}
 		if env.Type == signal.TypeError {
 			var e signal.Error
-			if env.ParsePayload(&e) == nil && e.Code == signal.ErrCodeSenderReconnecting {
+			if env.ParsePayload(&e) == nil && (e.Code == signal.ErrCodeSenderReconnecting || (e.Code == signal.ErrCodeSessionNotFound && e.RetryAfterMs > 0)) {
 				return signal.Welcome{}, &senderReconnectingError{retryAfterMs: e.RetryAfterMs}
 			}
 			return signal.Welcome{}, signalError(env)

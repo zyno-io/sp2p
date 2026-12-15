@@ -23,6 +23,9 @@ type scriptedServer struct {
 	URL   string
 	srv   *httptest.Server
 	count atomic.Int32
+	// reject, if set before the first connection, makes the server answer
+	// connection n with HTTP 503 instead of upgrading it (a dial failure).
+	reject func(n int) bool
 }
 
 func newScriptedServer(t *testing.T, handle func(t *testing.T, n int, c *websocket.Conn)) *scriptedServer {
@@ -30,11 +33,15 @@ func newScriptedServer(t *testing.T, handle func(t *testing.T, n int, c *websock
 	s := &scriptedServer{}
 	var wg sync.WaitGroup
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(s.count.Add(1)) - 1
+		if s.reject != nil && s.reject(n) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		n := int(s.count.Add(1)) - 1
 		wg.Add(1)
 		defer wg.Done()
 		handle(t, n, c)
@@ -117,7 +124,8 @@ func testHello() Hello {
 func welcomeWith(token string, resumed bool) Welcome {
 	w := Welcome{SessionID: "sess-1", ResumeToken: token, Resumed: resumed}
 	if token != "" {
-		w.LinkExpiresAt = time.Now().Add(time.Hour).Unix()
+		w.ServerTime = time.Now().Unix()
+		w.LinkExpiresAt = w.ServerTime + 3600
 	}
 	return w
 }
@@ -145,7 +153,10 @@ func TestSenderLink_ResumeAfterSocketClose(t *testing.T) {
 			if env.Type != TypeResume || r.SessionID != "sess-1" || r.Token != "tok-1" || r.ClientType != ClientTypeCLI {
 				t.Errorf("resume = %s %+v", env.Type, r)
 			}
-			srvWrite(t, c, TypeWelcome, welcomeWith("tok-2", true))
+			w := welcomeWith("tok-2", true)
+			w.ICEServers = []ICEServer{{URLs: []string{"stun:fresh.example:3478"}}}
+			w.TURNAvailable = true
+			srvWrite(t, c, TypeWelcome, w)
 		}
 		for {
 			env, err := srvRead(t, c)
@@ -197,6 +208,15 @@ func TestSenderLink_ResumeAfterSocketClose(t *testing.T) {
 	got := states.get()
 	if len(got) != 2 || got[0] != "reconnecting" || got[1] != "reconnected" {
 		t.Errorf("states = %v", got)
+	}
+	if lw := link.Welcome(); !lw.Resumed || !lw.TURNAvailable || len(lw.ICEServers) != 1 {
+		t.Errorf("Welcome() = %+v, want the resume welcome", lw)
+	}
+	link.mu.Lock()
+	stable := link.stable
+	link.mu.Unlock()
+	if stable {
+		t.Error("a fresh resume must not count as stable until it stays up")
 	}
 }
 
@@ -264,6 +284,7 @@ func TestSenderLink_RetryableErrorsAndDialFailuresRetry(t *testing.T) {
 		srvWrite(t, c, TypePeerJoined, PeerJoined{})
 		waitClosed(c)
 	})
+	srv.reject = func(n int) bool { return n == 4 } // a real dial failure
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
@@ -275,8 +296,8 @@ func TestSenderLink_RetryableErrorsAndDialFailuresRetry(t *testing.T) {
 	if _, _, err := link.WaitForPeer(ctx); err != nil {
 		t.Fatalf("WaitForPeer: %v", err)
 	}
-	if got := srv.count.Load(); got != 5 {
-		t.Errorf("connections = %d, want 5", got)
+	if got := srv.count.Load(); got != 6 {
+		t.Errorf("connections = %d, want 6", got)
 	}
 }
 
@@ -512,5 +533,98 @@ func TestOpenSenderLink_ServerError(t *testing.T) {
 	var se *ServerError
 	if !errors.As(err, &se) || se.Code != ErrCodeVersionMismatch {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSenderLink_ClockSkewDoesNotExpireLink(t *testing.T) {
+	shrinkTimers(t)
+	past := time.Now().AddDate(-10, 0, 0).Unix() // server clock far behind ours
+	skewed := func(resumed bool) Welcome {
+		return Welcome{SessionID: "sess-1", ResumeToken: "tok", Resumed: resumed, ServerTime: past, LinkExpiresAt: past + 3600}
+	}
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		if n == 0 {
+			srvWrite(t, c, TypeWelcome, skewed(false))
+			waitClosed(c)
+			return
+		}
+		srvWrite(t, c, TypeWelcome, skewed(true))
+		srvWrite(t, c, TypePeerJoined, PeerJoined{})
+		waitClosed(c)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	link.Client().Close()
+	if _, _, err := link.WaitForPeer(ctx); err != nil {
+		t.Fatalf("WaitForPeer with skewed server clock: %v", err)
+	}
+}
+
+func TestSenderLink_CancelDuringReconnectSendsClose(t *testing.T) {
+	shrinkTimers(t)
+	closes := make(chan Close, 1)
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		switch n {
+		case 0:
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+			waitClosed(c)
+		case 1:
+			// Retryable error with a long hint parks the loop in its wait.
+			srvWrite(t, c, TypeError, Error{Code: ErrCodeRateLimited, Message: "slow", RetryAfterMs: 30000})
+		default:
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", true))
+			for {
+				env, err := srvRead(t, c)
+				if err != nil {
+					return
+				}
+				if env.Type == TypeClose {
+					var cl Close
+					env.ParsePayload(&cl)
+					closes <- cl
+					return
+				}
+			}
+		}
+	})
+	var states stateLog
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), states.add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	link.Client().Close()
+	go func() {
+		for len(states.get()) == 0 || srv.count.Load() < 2 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	if _, _, err := link.WaitForPeer(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	select {
+	case cl := <-closes:
+		if cl.Reason != CloseReasonCancel {
+			t.Errorf("reason = %q", cl.Reason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no close{cancel} after cancelling during reconnect")
 	}
 }

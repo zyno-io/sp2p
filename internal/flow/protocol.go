@@ -13,6 +13,8 @@ import (
 
 const LegacyProtocolWarning = "Peer uses legacy transfer v2; compatibility was selected automatically. No v3 receiver credits or authenticated transport selection; parallel TCP disabled. Upgrade the older peer for v3 protections."
 
+const linkNotRecognizedMessage = "The server no longer recognizes this link (it may have restarted without its saved key). Start a new transfer."
+
 func signalingError(e signal.Error) error {
 	if e.Code == signal.ErrCodeVersionMismatch {
 		return fmt.Errorf("unsupported signaling protocol; upgrade the peer/server")
@@ -26,6 +28,8 @@ func senderLinkError(err error, h Handler) error {
 	var se *signal.ServerError
 	if errors.As(err, &se) {
 		switch se.Code {
+		case signal.ErrCodeResumeRejected, signal.ErrCodeSessionIDTaken:
+			h.OnError(linkNotRecognizedMessage)
 		case signal.ErrCodeLinkExpired:
 			h.OnError("The share link expired")
 		case signal.ErrCodeLinkClosed:
