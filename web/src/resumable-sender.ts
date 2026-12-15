@@ -96,7 +96,8 @@ export class ResumableSender {
   private _client: SignalClient;
   private token: string | undefined;
   private features: string[];
-  private linkExpiresAtMs = 0;
+  private linkExpiresAtMs = 0; // server clock
+  private offsetMs = 0; // server clock minus local clock
   private fileInfo: unknown;
   private disposed = false;
 
@@ -130,7 +131,7 @@ export class ResumableSender {
     this.turnAvailable = !!welcome.turnAvailable;
     this.features = Array.isArray(welcome.features) ? welcome.features : [];
     this.token = typeof welcome.resumeToken === "string" && welcome.resumeToken ? welcome.resumeToken : undefined;
-    this.linkExpiresAtMs = typeof welcome.linkExpiresAt === "number" ? welcome.linkExpiresAt * 1000 : 0;
+    this.applyTiming(welcome);
   }
 
   static async open(
@@ -151,8 +152,16 @@ export class ResumableSender {
 
   get client(): SignalClient { return this._client; }
 
-  // Unix ms when the link expires; 0 when the server did not say.
-  get linkExpiresAt(): number { return this.linkExpiresAtMs; }
+  // Local wall-clock unix ms when the link expires; 0 when the server did not
+  // say. Derived from the server's clock so a skewed device clock is harmless.
+  get linkExpiresAt(): number { return this.linkExpiresAtMs > 0 ? this.linkExpiresAtMs - this.offsetMs : 0; }
+
+  private applyTiming(welcome: any): void {
+    if (typeof welcome.serverTime === "number" && welcome.serverTime > 0) {
+      this.offsetMs = welcome.serverTime * 1000 - Date.now();
+    }
+    if (typeof welcome.linkExpiresAt === "number") this.linkExpiresAtMs = welcome.linkExpiresAt * 1000;
+  }
 
   get resumable(): boolean { return !!this.token; }
 
@@ -173,7 +182,7 @@ export class ResumableSender {
       if (this.disposed) { this.fail(new Error("Connection closed while waiting for peer-joined")); return; }
       if (this.token) {
         if (this.linkExpiresAtMs > 0) {
-          const ms = this.linkExpiresAtMs - Date.now();
+          const ms = this.linkExpiresAt - Date.now();
           if (ms <= 0) { this.fail(new Error("This link has expired.")); return; }
           this.expiryTimer = setTimeout(() => this.fail(new Error("This link has expired.")), Math.min(ms, MAX_TIMER_MS));
         }
@@ -208,7 +217,8 @@ export class ResumableSender {
 
   // ─── internals ────────────────────────────────────────────
 
-  private hasPing(): boolean { return this.features.includes("ping"); }
+  // Pings only matter when a drop can be repaired by resuming.
+  private hasPing(): boolean { return !!this.token && this.features.includes("ping"); }
 
   private attach(client: SignalClient): void {
     this.detach();
@@ -265,7 +275,7 @@ export class ResumableSender {
 
   private onOnline = (): void => {
     if (!this.waiting || this.reconnecting) return;
-    if (this.token && this.hasPing()) this.probe(PROBE_TIMEOUT_MS);
+    if (this.hasPing()) this.probe(PROBE_TIMEOUT_MS);
   };
 
   private onVisible = (): void => {
@@ -298,7 +308,7 @@ export class ResumableSender {
   private async reconnectLoop(): Promise<void> {
     let delay = BACKOFF_START_MS;
     while (this.waiting && !this.disposed) {
-      if (this.linkExpiresAtMs > 0 && Date.now() >= this.linkExpiresAtMs) {
+      if (this.linkExpiresAtMs > 0 && Date.now() >= this.linkExpiresAt) {
         this.fail(new Error("This link has expired."));
         return;
       }
@@ -316,7 +326,7 @@ export class ResumableSender {
         const welcome = (await waitForWelcome(client, WELCOME_TIMEOUT_MS)).payload || {};
         if (!this.waiting || this.disposed) { client.close(); return; }
         if (typeof welcome.resumeToken === "string" && welcome.resumeToken) this.token = welcome.resumeToken;
-        if (typeof welcome.linkExpiresAt === "number") this.linkExpiresAtMs = welcome.linkExpiresAt * 1000;
+        this.applyTiming(welcome);
         if (welcome.iceServers) this.iceServers = welcome.iceServers;
         if (Array.isArray(welcome.features)) this.features = welcome.features;
         this._client = client;

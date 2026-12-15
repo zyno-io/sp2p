@@ -119,21 +119,47 @@ const SENDER_RECONNECT_LIMIT_MS = 10 * 60 * 1000;
 // the socket, so each retry opens a fresh connection and re-sends the join.
 async function connectAndJoin(
   sessionId: string,
-  onReconnecting: () => void,
+  onReconnecting: (restoring: boolean) => void,
 ): Promise<{ client: SignalClient; welcome: Envelope }> {
   const deadline = Date.now() + SENDER_RECONNECT_LIMIT_MS;
+  let failureDelay = 2_000;
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   for (;;) {
-    const client = await SignalClient.connect(getWsUrl());
+    let client: SignalClient;
+    try {
+      client = await SignalClient.connect(getWsUrl());
+    } catch (err) {
+      // Dial failure, including a server that is draining (HTTP 503).
+      if (Date.now() >= deadline) throw err;
+      onReconnecting(false);
+      await sleep(failureDelay);
+      failureDelay = Math.min(failureDelay * 2, 15_000);
+      continue;
+    }
     try {
       client.send("join", { version: PROTOCOL_VERSION, sessionId, clientType: "browser" });
       return { client, welcome: await waitForWithErrors(client, "welcome") };
     } catch (err) {
       client.close();
-      if (!(err instanceof SignalError) || err.code !== "sender_reconnecting") throw err;
+      let wait: number;
+      let restoring = false;
+      if (err instanceof SignalError) {
+        // session_not_found is retryable only when the server says so (it
+        // does shortly after a restart, while links are being restored).
+        const retryable = err.code === "sender_reconnecting" ||
+          (err.code === "session_not_found" && !!err.retryAfterMs);
+        if (!retryable) throw err;
+        restoring = err.code === "session_not_found";
+        wait = Math.min(15_000, Math.max(1_000, err.retryAfterMs || 2_000));
+      } else if ((err as Error).message.startsWith("Connection closed")) {
+        wait = failureDelay;
+        failureDelay = Math.min(failureDelay * 2, 15_000);
+      } else {
+        throw err;
+      }
       if (Date.now() >= deadline) throw new Error("The sender did not reconnect in time.");
-      onReconnecting();
-      const wait = Math.min(15_000, Math.max(1_000, err.retryAfterMs || 2_000));
-      await new Promise(resolve => setTimeout(resolve, wait));
+      onReconnecting(restoring);
+      await sleep(wait);
     }
   }
 }
@@ -613,7 +639,8 @@ async function initSend(): Promise<void> {
     let sender: ResumableSender | null = null;
     let paired = false;
     // Tab close before pairing ends the link instead of leaving it open.
-    const onPageHide = () => { sender?.closeLink("cancel"); };
+    // A bfcache-bound page keeps its state; on restore the dead socket resumes.
+    const onPageHide = (event: PageTransitionEvent) => { if (!event.persisted) sender?.closeLink("cancel"); };
 
     try {
       if (!isSingleFile) {
@@ -969,8 +996,10 @@ async function initReceive(): Promise<void> {
     show(stepsContainer);
 
     // Join session and wait for welcome (or error).
-    const joined = await connectAndJoin(sessionId, () => {
-      statusText.textContent = "The sender is reconnecting… waiting.";
+    const joined = await connectAndJoin(sessionId, restoring => {
+      statusText.textContent = restoring
+        ? "The server is restoring links… waiting."
+        : "The sender is reconnecting… waiting.";
     });
     sigClient = joined.client;
     statusText.textContent = "";

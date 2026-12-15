@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import net from "node:net";
+import { join } from "node:path";
 import type { BrowserContext, Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 import { flushDiagnostics, maybeConfirmBrowserDownload, receiveToDisk, trackForDiagnostics, verifyDisk } from "./helpers";
@@ -10,12 +14,37 @@ test.afterEach(async ({}, testInfo) => { await flushDiagnostics(testInfo); });
 // Test-only hook: remember every WebSocket and the resume token the server
 // issues, so a test can sever sockets and check the token never leaks. The
 // production bundle exposes nothing like this.
+// A server past its post-start window. Right after a start the server asks
+// receivers to retry unknown sessions (links may still be restoring), which
+// would mask the "link is gone" outcome these tests check.
+async function withSettledServer<T>(fn: (baseURL: string) => Promise<T>): Promise<T> {
+  const state = JSON.parse(readFileSync(join(__dirname, "../.pw-state.json"), "utf8"));
+  const listener = net.createServer();
+  await new Promise<void>(resolve => listener.listen(0, "127.0.0.1", resolve));
+  const port = (listener.address() as net.AddressInfo).port;
+  await new Promise<void>(resolve => listener.close(() => resolve()));
+  const url = `http://127.0.0.1:${port}`;
+  const server = spawn(state.serverBin, ["-addr", `127.0.0.1:${port}`, "-base-url", url, "-sender-grace", "1s"], { stdio: "ignore" });
+  const exited = new Promise<void>(resolve => { server.once("exit", () => resolve()); server.once("error", () => resolve()); });
+  try {
+    await expect.poll(async () => (await fetch(`${url}/health`).catch(() => null))?.ok, { timeout: 10_000 }).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    return await fn(url);
+  } finally { server.kill(); await exited; }
+}
+
 async function trackSockets(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const w = window as any;
     w.__sockets = [];
     const Native = WebSocket;
     w.WebSocket = class extends Native {
+      send(data: string) {
+        // Test knob: swallow outgoing frames so no ping reaches the server
+        // and no pong ever comes back, as on a silently dead connection.
+        if (w.__blackhole) return;
+        super.send(data);
+      }
       constructor(url: string | URL, protocols?: string | string[]) {
         super(url, protocols);
         w.__sockets.push(this);
@@ -108,33 +137,77 @@ test("receiver waits while the sender is reconnecting, then transfers", async ({
 });
 
 test("a completed transfer closes the link", async ({ browser }) => {
-  const senderContext = await browser.newContext();
-  const receiverContext = await browser.newContext();
-  const lateContext = await browser.newContext();
-  const sender = await senderContext.newPage();
-  const receiver = await receiverContext.newPage();
-  const late = await lateContext.newPage();
-  await receiveToDisk(receiver);
-  await receiveToDisk(late);
-  try {
-    const content = Buffer.from("one shot ".repeat(2000));
-    const code = await startSender(sender, content, "done.bin");
-    await receiver.goto(`/r#${code}`);
-    await maybeConfirmBrowserDownload(receiver);
-    await expectReceived(receiver, content);
-    await expect(sender.locator(".complete")).toBeVisible({ timeout: 30_000 });
+  await withSettledServer(async baseURL => {
+    const senderContext = await browser.newContext({ baseURL });
+    const receiverContext = await browser.newContext({ baseURL });
+    const lateContext = await browser.newContext({ baseURL });
+    const sender = await senderContext.newPage();
+    const receiver = await receiverContext.newPage();
+    const late = await lateContext.newPage();
+    await receiveToDisk(receiver);
+    await receiveToDisk(late);
+    try {
+      const content = Buffer.from("one shot ".repeat(2000));
+      const code = await startSender(sender, content, "done.bin");
+      await receiver.goto(`/r#${code}`);
+      await maybeConfirmBrowserDownload(receiver);
+      await expectReceived(receiver, content);
+      await expect(sender.locator(".complete")).toBeVisible({ timeout: 30_000 });
 
-    await late.goto(`/r#${code}`);
-    await maybeConfirmBrowserDownload(late);
-    const error = late.locator(".error-message");
-    await expect(error).toBeVisible({ timeout: 15_000 });
-    await expect(error).toContainText(/not found|closed|expired/i);
-    await expect(late.locator("body")).not.toContainText(/reconnecting/i);
-  } finally {
-    await senderContext.close();
-    await receiverContext.close();
-    await lateContext.close();
-  }
+      await late.goto(`/r#${code}`);
+      await maybeConfirmBrowserDownload(late);
+      const error = late.locator(".error-message");
+      await expect(error).toBeVisible({ timeout: 15_000 });
+      await expect(error).toContainText(/not found|closed|expired/i);
+      await expect(late.locator("body")).not.toContainText(/reconnecting/i);
+    } finally {
+      await senderContext.close();
+      await receiverContext.close();
+      await lateContext.close();
+    }
+  });
+});
+
+test("the done close makes the link unresumable", async ({ browser }) => {
+  // KNOWN SERVER GAP: the receiver usually leaves signaling before the
+  // sender's done close arrives, so the session is already gone, nothing is
+  // tombstoned, and the old token can still re-create the link. Remove this
+  // annotation once the server tombstones on that path too.
+  test.fail(true, "server does not tombstone a link whose session ended before the done close");
+  await withSettledServer(async baseURL => {
+    const senderContext = await browser.newContext({ baseURL });
+    const receiverContext = await browser.newContext({ baseURL });
+    const sender = await senderContext.newPage();
+    const receiver = await receiverContext.newPage();
+    await receiveToDisk(receiver);
+    try {
+      const content = Buffer.from("one shot ".repeat(2000));
+      const code = await startSender(sender, content, "done2.bin");
+      await receiver.goto(`/r#${code}`);
+      await maybeConfirmBrowserDownload(receiver);
+      await expectReceived(receiver, content);
+      await expect(sender.locator(".complete")).toBeVisible({ timeout: 30_000 });
+
+      // The done close must have ended the link: resuming is refused as closed.
+      const sessionId = code.split("-")[0];
+      const resumeError = await sender.evaluate(({ sessionId }) => new Promise<string>((resolve, reject) => {
+        const token = (window as any).__resumeToken;
+        const ws = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws`);
+        const timer = setTimeout(() => reject(new Error("no reply to resume")), 10_000);
+        ws.onopen = () => ws.send(JSON.stringify({ type: "resume", payload: { version: 2, sessionId, token, clientType: "browser" } }));
+        ws.onmessage = event => {
+          const env = JSON.parse(event.data);
+          clearTimeout(timer);
+          resolve(env.type === "error" ? env.payload.code : env.type);
+          ws.close();
+        };
+      }), { sessionId });
+      expect(resumeError).toBe("link_closed");
+    } finally {
+      await senderContext.close();
+      await receiverContext.close();
+    }
+  });
 });
 
 test("the resume token never appears in the URL, storage, console, or page text", async ({ browser }) => {
@@ -167,5 +240,70 @@ test("the resume token never appears in the URL, storage, console, or page text"
     }
   } finally {
     await context.close();
+  }
+});
+
+test("a silently dead socket is detected and the link resumes", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext();
+  const sender = await context.newPage();
+  try {
+    await startSender(sender, Buffer.from("watchdog"), "dog.bin");
+    await sender.evaluate(() => { (window as any).__blackhole = true; });
+    await expect(sender.locator(".status-text")).toContainText("Reconnecting to the server", { timeout: 55_000 });
+    // New sockets are black-holed too until the knob is cleared.
+    await sender.evaluate(() => { (window as any).__blackhole = false; });
+    await expect(sender.locator(".status-text")).toContainText("Waiting for receiver", { timeout: 30_000 });
+  } finally {
+    await context.close();
+  }
+});
+
+test("closing the sender tab ends the link", async ({ browser }) => {
+  await withSettledServer(async baseURL => {
+    const senderContext = await browser.newContext({ baseURL });
+    const receiverContext = await browser.newContext({ baseURL });
+    const sender = await senderContext.newPage();
+    const receiver = await receiverContext.newPage();
+    await receiveToDisk(receiver);
+    try {
+      const code = await startSender(sender, Buffer.from("bye"), "bye.bin");
+      await sender.close();
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      await receiver.goto(`/r#${code}`);
+      await maybeConfirmBrowserDownload(receiver);
+      const error = receiver.locator(".error-message");
+      await expect(error).toBeVisible({ timeout: 15_000 });
+      await expect(error).toContainText(/not found|closed|expired/i);
+      await expect(receiver.locator("body")).not.toContainText(/reconnecting/i);
+    } finally {
+      await senderContext.close();
+      await receiverContext.close();
+    }
+  });
+});
+
+test("a sender clock 25 hours fast does not expire the link", async ({ browser }) => {
+  const senderContext = await browser.newContext();
+  const receiverContext = await browser.newContext();
+  const sender = await senderContext.newPage();
+  const receiver = await receiverContext.newPage();
+  await receiveToDisk(receiver);
+  await sender.addInitScript(() => {
+    const native = Date.now.bind(Date);
+    Date.now = () => native() + 25 * 3600 * 1000;
+  });
+  try {
+    const content = Buffer.from("skewed ".repeat(1000));
+    const code = await startSender(sender, content, "skew.bin");
+    await expect(sender.locator(".share-expiry")).toContainText("Link works until");
+    await receiver.goto(`/r#${code}`);
+    await maybeConfirmBrowserDownload(receiver);
+    await expectReceived(receiver, content);
+    await expect(sender.locator(".complete")).toBeVisible({ timeout: 30_000 });
+    await expect(sender.locator(".error-message")).toHaveCount(0);
+  } finally {
+    await senderContext.close();
+    await receiverContext.close();
   }
 });
