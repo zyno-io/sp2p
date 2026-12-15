@@ -630,8 +630,11 @@ async function initSend(): Promise<void> {
 
       // Step 4: Wait for receiver.
       setStepStatus($(".step-wait"), "active");
-      statusText.textContent = "Waiting for receiver...";
-      await sigClient.waitFor("peer-joined", 300000);
+      statusText.textContent = "Waiting for receiver... Keep this tab open.";
+      // The server keeps a live sender's session for up to an hour, so wait
+      // that long. A closed socket rejects sooner; the backstop covers a
+      // socket that died without a close event reaching the browser.
+      await sigClient.waitFor("peer-joined", 61 * 60 * 1000);
       // Joining claims the one-use session; the code cannot admit another peer.
       shareDisplay.remove();
       statusText.textContent = "Exchanging encryption keys...";

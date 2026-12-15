@@ -6,6 +6,11 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep a waiting sender's session alive for as long as its signaling connection answers the server's keepalive pings, up to the one-hour session limit. Before, a sender that sent no messages was removed after five minutes, and the link stopped working.
+- Let the browser sender wait up to an hour for a receiver, matching the session limit, instead of giving up after five minutes.
+
 ## [0.8.2] - 2026-12-08
 
 ### Added

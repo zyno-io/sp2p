@@ -29,7 +29,7 @@ sp2p.io also serves the browser app and the one-shot bootstrap scripts, so this 
 - for the CLI, its operating system and CPU architecture, used only to tell it about the latest release for that platform
 - timestamps
 - the encrypted file metadata described above
-This state is removed when the session ends or goes idle.
+This state is removed when either peer disconnects, when the session has had no live connection for five minutes, or one hour after the session started, whichever comes first.
 
 The server also keeps the IP addresses of connected peers, and per-IP counters, to apply rate and abuse limits. These are kept only in memory, used for nothing else, and never written to disk or to its logs.
 

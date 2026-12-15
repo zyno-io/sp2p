@@ -77,3 +77,72 @@ func TestRejectedVersionDoesNotConsumeReceiverSlot(t *testing.T) {
 		t.Fatal("rejected receiver modified session")
 	}
 }
+
+// A sender waiting quietly for its receiver sends no signaling messages, so
+// only pongs prove its socket is alive. Without pong liveness the reaper
+// would remove the session after sessionIdleMax.
+func TestPongKeepsWaitingSenderAlive(t *testing.T) {
+	sm := NewSessionManager(10, 10)
+	defer sm.Stop()
+	stats := NewStatsTracker("")
+	defer stats.Stop()
+	h := NewSignalHandler(sm, "test", "", nil, nil, nil, nil, nil, false, stats)
+	h.pingInterval = 250 * time.Millisecond
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	url := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	sender := wsConnect(t, url)
+	defer sender.CloseNow()
+	wsSend(t, sender, signal.TypeHello, signal.Hello{Version: signal.ProtocolVersion, ClientType: signal.ClientTypeCLI})
+	welcome := wsRead(t, sender)
+	var w signal.Welcome
+	if err := welcome.ParsePayload(&w); err != nil || w.SessionID == "" {
+		t.Fatalf("welcome: %+v %v", welcome, err)
+	}
+	// Keep reading so the client answers server pings.
+	readCtx, stopRead := context.WithCancel(context.Background())
+	defer stopRead()
+	go func() {
+		for {
+			if _, _, err := sender.Read(readCtx); err != nil {
+				return
+			}
+		}
+	}()
+
+	stale := time.Now().Add(-2 * sessionIdleMax)
+	sm.mu.Lock()
+	s := sm.sessions[w.SessionID]
+	if s == nil {
+		sm.mu.Unlock()
+		t.Fatal("session removed before the test could age it")
+	}
+	s.LastSeen = stale
+	sm.mu.Unlock()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sm.mu.RLock()
+		s := sm.sessions[w.SessionID]
+		var seen time.Time
+		if s != nil {
+			seen = s.LastSeen
+		}
+		sm.mu.RUnlock()
+		if s == nil {
+			t.Fatal("waiting sender's session was removed")
+		}
+		if seen.After(stale) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pong did not refresh LastSeen")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sm.reap()
+	if sm.Get(w.SessionID) == nil {
+		t.Fatal("live waiting sender was reaped as idle")
+	}
+}
