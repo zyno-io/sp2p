@@ -372,6 +372,27 @@ func TestResumeFlow_ReceiverRetryHintAfterRestart(t *testing.T) {
 	}
 }
 
+// A link its sender closed will not come back, so its receivers get no
+// retry hint even just after a restart.
+func TestResumeFlow_NoRetryHintForClosedLink(t *testing.T) {
+	_, _, wsURL := startResumeServer(t, Config{ConfigDir: t.TempDir()})
+	sender, w := helloResume(t, wsURL)
+	wsSend(t, sender, signal.TypeClose, signal.Close{Reason: signal.CloseReasonCancel})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		recv := wsConnect(t, wsURL)
+		wsSend(t, recv, signal.TypeJoin, signal.Join{Version: signal.ProtocolVersion, SessionID: w.SessionID})
+		e := readError(t, recv)
+		if e.Code == signal.ErrCodeSessionNotFound && e.RetryAfterMs == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("closed link still hinted: %+v", e)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestConfig_ResumeBounds(t *testing.T) {
 	for _, cfg := range []Config{
 		{LinkTTL: -time.Second}, {LinkTTL: 8 * 24 * time.Hour},

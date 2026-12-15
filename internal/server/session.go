@@ -275,6 +275,14 @@ func (sm *SessionManager) Join(id string, receiver *websocket.Conn, version ...i
 	return s, nil
 }
 
+// IsClosed reports whether id is a link its sender closed (tombstoned).
+func (sm *SessionManager) IsClosed(id string) bool {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	_, ok := sm.tombstones[id]
+	return ok
+}
+
 // Get retrieves a session by ID.
 func (sm *SessionManager) Get(id string) *Session {
 	sm.mu.RLock()

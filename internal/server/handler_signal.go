@@ -303,8 +303,9 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 			sendErrorRetry(ctx, conn, signal.ErrCodeSenderReconnecting, "the sender is reconnecting; try again shortly", 4000)
 		} else {
 			// Just after a restart, resuming senders have not come back yet.
+			// A link closed since the restart will not come back.
 			retry := 0
-			if time.Since(h.startedAt) < h.senderGrace {
+			if time.Since(h.startedAt) < h.senderGrace && !h.sessions.IsClosed(join.SessionID) {
 				retry = 5000
 			}
 			sendErrorRetry(ctx, conn, signal.ErrCodeSessionNotFound, "transfer session not found", retry)
