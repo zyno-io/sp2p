@@ -90,6 +90,16 @@ func (r *streamReporter) status(status conn.MethodStatus) {
 	}
 }
 
+func (r *streamReporter) signalingState(state string) {
+	if r.machine != nil {
+		r.machine.OnSignalingState(state)
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fmt.Fprintln(os.Stderr, signalingStateText(state))
+}
+
 func (r *streamReporter) log(message string) {
 	if r.machine != nil {
 		r.machine.OnVerbose(message)

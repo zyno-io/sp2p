@@ -281,6 +281,15 @@ func (p *Progress) ShowWarning(message string) {
 	p.render()
 }
 
+// ShowStatus prints a permanent one-line status notice.
+func (p *Progress) ShowStatus(message string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.clearEphemeral()
+	fmt.Fprintf(p.out, "  %s\n", terminalText(message))
+	p.render()
+}
+
 // ShowVerifyCode displays the verification code as permanent output.
 func (p *Progress) ShowVerifyCode(code string) {
 	code = terminalText(code)
