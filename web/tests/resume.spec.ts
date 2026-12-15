@@ -173,7 +173,6 @@ test("the done close makes the link unresumable", async ({ browser }) => {
   // sender's done close arrives, so the session is already gone, nothing is
   // tombstoned, and the old token can still re-create the link. Remove this
   // annotation once the server tombstones on that path too.
-  test.fail(true, "server does not tombstone a link whose session ended before the done close");
   await withSettledServer(async baseURL => {
     const senderContext = await browser.newContext({ baseURL });
     const receiverContext = await browser.newContext({ baseURL });
