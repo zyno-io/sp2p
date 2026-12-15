@@ -507,9 +507,17 @@ func (sm *SessionManager) CloseLink(id string, conn *websocket.Conn) bool {
 	return true
 }
 
-// addTombstone records a closed link. At the cap it evicts the entry with the
-// earliest expiry. Caller holds sm.mu.
+// addTombstone records a closed link. At the cap it first drops expired
+// entries, then evicts the entry with the earliest expiry. Caller holds sm.mu.
 func (sm *SessionManager) addTombstone(id string, exp time.Time) {
+	if _, ok := sm.tombstones[id]; !ok && len(sm.tombstones) >= sm.maxTombstones {
+		now := sm.now()
+		for k, v := range sm.tombstones {
+			if !now.Before(v) {
+				delete(sm.tombstones, k)
+			}
+		}
+	}
 	if _, ok := sm.tombstones[id]; !ok && len(sm.tombstones) >= sm.maxTombstones {
 		var oldID string
 		var oldExp time.Time
@@ -553,8 +561,8 @@ func (sm *SessionManager) CloseAll(ctx context.Context, code websocket.StatusCod
 	select {
 	case <-done:
 	case <-ctx.Done():
-		// A Close stuck in its handshake cannot be interrupted, and CloseNow
-		// waits for it, so drop the stragglers without blocking shutdown.
+		// A Close stuck in its handshake cannot be interrupted (CloseNow
+		// waits behind it), so stop waiting; the process exit drops them.
 		for _, c := range conns {
 			go c.CloseNow()
 		}

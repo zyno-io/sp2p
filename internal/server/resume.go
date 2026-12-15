@@ -63,13 +63,16 @@ func loadResumeKeys(configDir string) (*resumeKeys, error) {
 		slog.Info("resume tokens will not survive restart: no config dir")
 		return ephemeralResumeKeys()
 	}
+	// A missing, unreadable or corrupt key file must not stop a public
+	// server: fall back to an in-memory key and say so loudly.
 	k, err := loadResumeKeyFiles(configDir)
 	if err != nil {
 		var bad *resumeKeyFormatError
 		if errors.As(err, &bad) {
-			return nil, err // corrupt key file: operator must fix it
+			slog.Error("resume key file is corrupt; using an in-memory key until it is fixed or removed", "err", err)
+		} else {
+			slog.Warn("resume key unavailable; resume tokens will not survive restart", "err", err)
 		}
-		slog.Warn("resume key unavailable; resume tokens will not survive restart", "err", err)
 		return ephemeralResumeKeys()
 	}
 	return k, nil
@@ -110,14 +113,15 @@ func loadResumeKeyFiles(configDir string) (*resumeKeys, error) {
 	k := &resumeKeys{cur: cur}
 	prevPath := filepath.Join(configDir, resumeKeyPrev)
 	prev, err := os.ReadFile(prevPath)
+	// The previous key only extends old tokens through a rotation, so a
+	// problem with it must not discard the current key.
 	switch {
-	case err == nil:
-		if len(prev) != resumeKeyLen {
-			return nil, &resumeKeyFormatError{prevPath, len(prev)}
-		}
+	case err == nil && len(prev) == resumeKeyLen:
 		k.prev = prev
+	case err == nil:
+		slog.Warn("ignoring previous resume key", "err", &resumeKeyFormatError{prevPath, len(prev)})
 	case !errors.Is(err, os.ErrNotExist):
-		return nil, fmt.Errorf("resume key: %w", err)
+		slog.Warn("ignoring previous resume key", "err", err)
 	}
 	return k, nil
 }

@@ -222,14 +222,17 @@ a resumable sender's session waits up to the sender grace period for the sender
 to reconnect, and lives until the link expires (\fB\-link\-ttl\fR, default 24 hours)
 while the sender is connected or reconnecting; older clients keep the
 one-hour, remove-on-disconnect behavior. Closed resumable links are remembered
-in memory only, so a closed link is refused until it expires or the server
-restarts. On SIGINT or SIGTERM the server closes every signaling socket
+in memory only (at most 100,000, oldest-expiring dropped first), so a closed
+link is refused until it expires, the server restarts, or its marker is
+dropped. On SIGINT or SIGTERM the server closes every signaling socket
 with a service-restart status so clients can reconnect and resume. Public TURN deployments
 must configure and test the example coturn policy plus an egress firewall.
 .SH FILES
 .TP
 .I ~/.config/sp2p/resume.key
 32-byte key (mode 0600) that signs resume tokens. Created on first start.
+If it is unreadable or corrupt, the server logs it and uses an in-memory key,
+so tokens stop surviving restarts until the file is fixed or removed.
 Keep it with the server's other persistent data; replacing it invalidates
 outstanding resume tokens unless the old key is saved as
 .IR resume.key.prev .

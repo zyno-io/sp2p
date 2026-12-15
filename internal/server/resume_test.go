@@ -122,8 +122,37 @@ func TestLoadResumeKeys_BadFileLength(t *testing.T) {
 	t.Setenv(resumeKeyEnv, "")
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, resumeKeyFile), []byte("short"), 0o600)
-	if _, err := loadResumeKeys(dir); err == nil {
-		t.Fatal("expected error for wrong-length key file")
+	k, err := loadResumeKeys(dir)
+	if err != nil {
+		t.Fatalf("corrupt key file must fall back, not fail startup: %v", err)
+	}
+	if len(k.cur) != resumeKeyLen {
+		t.Fatal("fallback key has the wrong length")
+	}
+}
+
+func TestLoadResumeKeys_BadPrevKeepsCurrent(t *testing.T) {
+	t.Setenv(resumeKeyEnv, "")
+	for name, setup := range map[string]func(string){
+		"unreadable": func(p string) { os.Mkdir(p, 0o700) },
+		"short":      func(p string) { os.WriteFile(p, []byte("short"), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			cur := testKeys(7).cur
+			os.WriteFile(filepath.Join(dir, resumeKeyFile), cur, 0o600)
+			setup(filepath.Join(dir, resumeKeyPrev))
+			k, err := loadResumeKeys(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(k.cur) != string(cur) {
+				t.Fatal("a bad previous key discarded the current key")
+			}
+			if k.prev != nil {
+				t.Fatal("bad previous key was loaded")
+			}
+		})
 	}
 }
 
