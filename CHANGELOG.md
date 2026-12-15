@@ -10,9 +10,7 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 - Add server support for resumable sender links: the server issues a signed resume token, keeps a waiting session for a grace period (`-sender-grace`, default 10m) after the sender's socket drops, and lets the sender reclaim the same session ID, including after a server restart (the signing key lives in `<config-dir>/resume.key`). Links expire after `-link-ttl` (default 24h). Also adds application-level `ping`/`pong` and `close` signaling messages, a rate limit on `/api/file-info/`, and closes sockets with a restart status on SIGTERM. The browser and CLI senders use it; the signaling protocol version is unchanged and old clients behave as before.
   - **Server operators:** persist the config directory (`/config` in the container images), or set `SP2P_RESUME_KEY`. Otherwise every restart or redeploy creates a new key and invalidates outstanding resume tokens.
-
 - Keep a CLI sender's share link working while it waits for a receiver: `sp2p send`, `rsync send` and tunnel hosts resume the same session after signaling drops, server restarts and deploys, and laptop sleep, with a status line (and a `signaling` JSON event) for each change. Ctrl-C ends the link. CLI receivers (`sp2p receive`, rsync and tunnel joiners) retry while the sender is reconnecting. Older servers behave as before.
-- The browser sender keeps its link across brief disconnects, detects a silently dead connection, and shows when the link expires. A browser receiver waits while the sender reconnects. Ending the share or closing the tab closes the link.
 - The browser sender keeps its link across brief disconnects, detects a silently dead connection, and shows when the link expires. A browser receiver waits while the sender reconnects. Completing the transfer or closing the tab closes the link.
 
 ### Fixed
