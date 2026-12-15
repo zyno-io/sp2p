@@ -113,6 +113,9 @@ function formatLinkExpiry(expiresAtMs: number): string {
 }
 
 const SENDER_RECONNECT_LIMIT_MS = 10 * 60 * 1000;
+// A just-restarted server hints that unknown sessions may still be restoring;
+// a wrong or finished code must not keep the receiver waiting that long.
+const NOT_FOUND_RETRY_LIMIT_MS = 90 * 1000;
 
 // Connect and join. While the sender is reconnecting (its link is held, but
 // no one is attached), the server answers with a retryable error and closes
@@ -123,6 +126,7 @@ async function connectAndJoin(
 ): Promise<{ client: SignalClient; welcome: Envelope }> {
   const deadline = Date.now() + SENDER_RECONNECT_LIMIT_MS;
   let failureDelay = 2_000;
+  let notFoundSince = 0;
   const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   for (;;) {
     let client: SignalClient;
@@ -150,6 +154,10 @@ async function connectAndJoin(
           (err.code === "session_not_found" && !!err.retryAfterMs);
         if (!retryable) throw err;
         restoring = err.code === "session_not_found";
+        if (restoring) {
+          notFoundSince ||= Date.now();
+          if (Date.now() - notFoundSince >= NOT_FOUND_RETRY_LIMIT_MS) throw err;
+        }
         wait = Math.min(15_000, Math.max(1_000, err.retryAfterMs || 2_000));
       } else if ((err as Error).message.startsWith("Connection closed")) {
         wait = failureDelay;
@@ -998,7 +1006,7 @@ async function initReceive(): Promise<void> {
     // Join session and wait for welcome (or error).
     const joined = await connectAndJoin(sessionId, restoring => {
       statusText.textContent = restoring
-        ? "The server is restoring links… waiting."
+        ? "Looking for the sender… waiting."
         : "The sender is reconnecting… waiting.";
     });
     sigClient = joined.client;

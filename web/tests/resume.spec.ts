@@ -17,18 +17,18 @@ test.afterEach(async ({}, testInfo) => { await flushDiagnostics(testInfo); });
 // A server past its post-start window. Right after a start the server asks
 // receivers to retry unknown sessions (links may still be restoring), which
 // would mask the "link is gone" outcome these tests check.
-async function withSettledServer<T>(fn: (baseURL: string) => Promise<T>): Promise<T> {
+async function withSettledServer<T>(fn: (baseURL: string) => Promise<T>, { settled = true } = {}): Promise<T> {
   const state = JSON.parse(readFileSync(join(__dirname, "../.pw-state.json"), "utf8"));
   const listener = net.createServer();
   await new Promise<void>(resolve => listener.listen(0, "127.0.0.1", resolve));
   const port = (listener.address() as net.AddressInfo).port;
   await new Promise<void>(resolve => listener.close(() => resolve()));
   const url = `http://127.0.0.1:${port}`;
-  const server = spawn(state.serverBin, ["-addr", `127.0.0.1:${port}`, "-base-url", url, "-sender-grace", "1s"], { stdio: "ignore" });
+  const server = spawn(state.serverBin, ["-addr", `127.0.0.1:${port}`, "-base-url", url, ...(settled ? ["-sender-grace", "1s"] : [])], { stdio: "ignore" });
   const exited = new Promise<void>(resolve => { server.once("exit", () => resolve()); server.once("error", () => resolve()); });
   try {
     await expect.poll(async () => (await fetch(`${url}/health`).catch(() => null))?.ok, { timeout: 10_000 }).toBe(true);
-    await new Promise(resolve => setTimeout(resolve, 1500));
+    if (settled) await new Promise(resolve => setTimeout(resolve, 1500));
     return await fn(url);
   } finally { server.kill(); await exited; }
 }
@@ -305,4 +305,30 @@ test("a sender clock 25 hours fast does not expire the link", async ({ browser }
     await senderContext.close();
     await receiverContext.close();
   }
+});
+
+test("a wrong code stops waiting after the not-found cap on a freshly started server", async ({ browser }) => {
+  test.setTimeout(150_000);
+  await withSettledServer(async baseURL => {
+    const context = await browser.newContext({ baseURL });
+    const receiver = await context.newPage();
+    await receiveToDisk(receiver);
+    try {
+      // A well-formed code minted on the shared server, unknown to this fresh
+      // one, which therefore adds retryAfterMs to session_not_found.
+      const minter = await browser.newPage();
+      const code = await startSender(minter, Buffer.from("x"), "x.bin");
+      await minter.close();
+      await receiver.goto(`/r#${code}`);
+      await maybeConfirmBrowserDownload(receiver);
+      await expect(receiver.locator(".status-text")).toContainText("Looking for the sender", { timeout: 20_000 });
+      await expect(receiver.locator("body")).not.toContainText(/sender is reconnecting/i);
+      // The 90 s cap (NOT_FOUND_RETRY_LIMIT_MS) ends the wait with the normal error.
+      const error = receiver.locator(".error-message");
+      await expect(error).toBeVisible({ timeout: 110_000 });
+      await expect(error).toContainText(/not found/i);
+    } finally {
+      await context.close();
+    }
+  }, { settled: false });
 });
