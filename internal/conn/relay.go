@@ -173,7 +173,10 @@ func (w *RelayWatch) run() {
 			w.handle(env)
 		case <-peerLeft:
 			// Seen by the read loop even if the envelope was queued before
-			// this watch subscribed.
+			// this watch subscribed. The read loop queues every earlier
+			// message before signaling, so drain first: a relay decline that
+			// arrived before the peer left must still be reported as one.
+			w.drain()
 			w.setLeft()
 			peerLeft = nil // closed channel: stop selecting on it
 		case <-w.client.Done():
