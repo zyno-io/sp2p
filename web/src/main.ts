@@ -72,6 +72,7 @@ function waitForWithErrors(
   if (sigClient.closed) {
     return Promise.reject(new Error(`Connection closed while waiting for ${type}`));
   }
+  if (sigClient.peerLeft) return Promise.reject(new Error("Peer disconnected"));
   return new Promise((resolve, reject) => {
     let settled = false;
     const cleanup = () => {
@@ -116,26 +117,40 @@ const SENDER_RECONNECT_LIMIT_MS = 10 * 60 * 1000;
 // A just-restarted server hints that unknown sessions may still be restoring;
 // a wrong or finished code must not keep the receiver waiting that long.
 const NOT_FOUND_RETRY_LIMIT_MS = 90 * 1000;
+// An unreachable server is not evidence the sender is coming back.
+const CONNECT_RETRY_LIMIT_MS = 60 * 1000;
+
+type JoinWait = "sender" | "lookup" | "network";
 
 // Connect and join. While the sender is reconnecting (its link is held, but
 // no one is attached), the server answers with a retryable error and closes
 // the socket, so each retry opens a fresh connection and re-sends the join.
 async function connectAndJoin(
   sessionId: string,
-  onReconnecting: (restoring: boolean) => void,
+  onWaiting: (kind: JoinWait) => void,
 ): Promise<{ client: SignalClient; welcome: Envelope }> {
   const deadline = Date.now() + SENDER_RECONNECT_LIMIT_MS;
   let failureDelay = 2_000;
   let notFoundSince = 0;
+  let connectFailSince = 0;
+  let sawSenderReconnecting = false;
   const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  // Connection failures: 60 s unless the sender was seen reconnecting, which
+  // proves the link is alive and extends them to the full window.
+  const connectFailureExpired = () => {
+    connectFailSince ||= Date.now();
+    return sawSenderReconnecting
+      ? Date.now() >= deadline
+      : Date.now() - connectFailSince >= CONNECT_RETRY_LIMIT_MS;
+  };
   for (;;) {
     let client: SignalClient;
     try {
       client = await SignalClient.connect(getWsUrl());
     } catch (err) {
       // Dial failure, including a server that is draining (HTTP 503).
-      if (Date.now() >= deadline) throw err;
-      onReconnecting(false);
+      if (connectFailureExpired()) throw err;
+      onWaiting("network");
       await sleep(failureDelay);
       failureDelay = Math.min(failureDelay * 2, 15_000);
       continue;
@@ -146,27 +161,32 @@ async function connectAndJoin(
     } catch (err) {
       client.close();
       let wait: number;
-      let restoring = false;
+      let kind: JoinWait;
       if (err instanceof SignalError) {
         // session_not_found is retryable only when the server says so (it
         // does shortly after a restart, while links are being restored).
         const retryable = err.code === "sender_reconnecting" ||
           (err.code === "session_not_found" && !!err.retryAfterMs);
         if (!retryable) throw err;
-        restoring = err.code === "session_not_found";
-        if (restoring) {
+        wait = Math.min(15_000, Math.max(1_000, err.retryAfterMs || 2_000));
+        if (err.code === "session_not_found") {
           notFoundSince ||= Date.now();
           if (Date.now() - notFoundSince >= NOT_FOUND_RETRY_LIMIT_MS) throw err;
+          kind = "lookup";
+        } else {
+          sawSenderReconnecting = true;
+          if (Date.now() >= deadline) throw new Error("The sender did not reconnect in time.");
+          kind = "sender";
         }
-        wait = Math.min(15_000, Math.max(1_000, err.retryAfterMs || 2_000));
       } else if ((err as Error).message.startsWith("Connection closed")) {
+        if (connectFailureExpired()) throw err;
         wait = failureDelay;
         failureDelay = Math.min(failureDelay * 2, 15_000);
+        kind = "network";
       } else {
         throw err;
       }
-      if (Date.now() >= deadline) throw new Error("The sender did not reconnect in time.");
-      onReconnecting(restoring);
+      onWaiting(kind);
       await sleep(wait);
     }
   }
@@ -210,7 +230,7 @@ async function establishP2PWithRetry(
       return await establishWebRTC(sigClient, isSender, (_method, _state, detail) => { if (detail) onStage(detail); }, undefined, 15000, stun);
     } catch (err) {
       log(`P2P attempt 1 failed: ${(err as Error).message}`);
-      if (watch.state === "left" || sigClient.closed) {
+      if (watch.state === "left" || sigClient.closed || sigClient.peerLeft) {
         throw new Error("Peer disconnected");
       }
       // Fall through to relay retry if TURN available.
@@ -746,6 +766,7 @@ async function initSend(): Promise<void> {
       const { keys, kemCiphertext } = await deriveSenderKeys(
         kp.privateKey, seedRaw, sessionId, myPub, peerPub, cryptoMsg.payload.mlkem768,
       );
+      if (sigClient.peerLeft) throw new Error("Peer disconnected");
       sigClient.send("crypto", { publicKey: bytesToBase64(myPub), mlkem768: kemCiphertext, parallelWebRTC: true });
       setStepStatus($(".step-crypto"), "done");
 
@@ -1004,10 +1025,12 @@ async function initReceive(): Promise<void> {
     show(stepsContainer);
 
     // Join session and wait for welcome (or error).
-    const joined = await connectAndJoin(sessionId, restoring => {
-      statusText.textContent = restoring
+    const joined = await connectAndJoin(sessionId, kind => {
+      statusText.textContent = kind === "lookup"
         ? "Looking for the sender… waiting."
-        : "The sender is reconnecting… waiting.";
+        : kind === "network"
+          ? "Can't reach the server… retrying."
+          : "The sender is reconnecting… waiting.";
     });
     sigClient = joined.client;
     statusText.textContent = "";
@@ -1040,6 +1063,7 @@ async function initReceive(): Promise<void> {
     const keys = await deriveReceiverKeys(
       kp.privateKey, seedRaw, sessionId, peerPub, myPub, kemKeyPair, cryptoMsg.payload.mlkem768,
     );
+    if (sigClient.peerLeft) throw new Error("Peer disconnected");
     setStepStatus($(".step-crypto"), "done");
 
     // Show verification code so both sides can confirm the connection.

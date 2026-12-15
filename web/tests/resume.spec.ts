@@ -169,10 +169,6 @@ test("a completed transfer closes the link", async ({ browser }) => {
 });
 
 test("the done close makes the link unresumable", async ({ browser }) => {
-  // KNOWN SERVER GAP: the receiver usually leaves signaling before the
-  // sender's done close arrives, so the session is already gone, nothing is
-  // tombstoned, and the old token can still re-create the link. Remove this
-  // annotation once the server tombstones on that path too.
   await withSettledServer(async baseURL => {
     const senderContext = await browser.newContext({ baseURL });
     const receiverContext = await browser.newContext({ baseURL });
@@ -331,4 +327,58 @@ test("a wrong code stops waiting after the not-found cap on a freshly started se
       await context.close();
     }
   }, { settled: false });
+});
+
+test("an unreachable server shows a neutral message, then the receiver recovers", async ({ browser }) => {
+  const senderContext = await browser.newContext();
+  const receiverContext = await browser.newContext();
+  const sender = await senderContext.newPage();
+  const receiver = await receiverContext.newPage();
+  await receiveToDisk(receiver);
+  try {
+    const content = Buffer.from("offline receiver ".repeat(1000));
+    const code = await startSender(sender, content, "net.bin");
+    await receiver.goto(`/r#${code}`);
+    await expect(receiver.locator(".confirm-btn")).toBeVisible();
+    await receiverContext.setOffline(true);
+    await receiver.locator(".confirm-btn").click();
+    await expect(receiver.locator(".status-text")).toContainText("Can't reach the server", { timeout: 10_000 });
+    await expect(receiver.locator("body")).not.toContainText(/sender is reconnecting/i);
+    await receiverContext.setOffline(false);
+    await expectReceived(receiver, content);
+    await expect(sender.locator(".complete")).toBeVisible({ timeout: 30_000 });
+  } finally {
+    await senderContext.close();
+    await receiverContext.close();
+  }
+});
+
+test("a receiver that leaves during sender key derivation is noticed promptly", async ({ browser }) => {
+  const senderContext = await browser.newContext();
+  const receiverContext = await browser.newContext();
+  const sender = await senderContext.newPage();
+  const receiver = await receiverContext.newPage();
+  await receiveToDisk(receiver);
+  await sender.addInitScript(() => {
+    // Slow every key import on the sender so the receiver can leave while the
+    // sender is mid-derivation, with nothing listening for peer-left.
+    const native = crypto.subtle.importKey.bind(crypto.subtle);
+    (crypto.subtle as any).importKey = async (...args: any[]) => {
+      if ((window as any).__slowKeys) await new Promise(resolve => setTimeout(resolve, 1500));
+      return (native as any)(...args);
+    };
+  });
+  try {
+    const code = await startSender(sender, Buffer.from("leaver"), "leave.bin");
+    await sender.evaluate(() => { (window as any).__slowKeys = true; });
+    await receiver.goto(`/r#${code}`);
+    await maybeConfirmBrowserDownload(receiver);
+    await expect(sender.locator(".status-text")).toContainText("Exchanging encryption keys", { timeout: 10_000 });
+    await new Promise(resolve => setTimeout(resolve, 700));
+    await receiver.close();
+    await expect(sender.locator(".error-message")).toContainText("Peer disconnected", { timeout: 12_000 });
+  } finally {
+    await senderContext.close();
+    await receiverContext.close();
+  }
 });
