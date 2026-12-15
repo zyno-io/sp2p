@@ -49,69 +49,42 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	// Connect to signaling server.
 	h.OnVerbose(fmt.Sprintf("connecting to signaling server: %s", cfg.ServerURL))
 	h.OnPhaseChanged(PhaseConnecting)
-	sigClient, err := signal.Connect(ctx, cfg.ServerURL)
-	if err != nil {
-		h.OnError("Cannot reach signaling server — check your connection")
-		return err
+	var onState func(string)
+	if sh, ok := h.(SignalingStateHandler); ok {
+		onState = sh.OnSignalingState
 	}
-	defer sigClient.Close()
-
-	// Hello → Welcome.
-	if err := sigClient.Send(ctx, signal.TypeHello, signal.Hello{
+	link, welcome, err := signal.OpenSenderLink(ctx, cfg.ServerURL, signal.Hello{
 		Version:    signal.ProtocolVersion,
 		ClientType: signal.ClientTypeCLI,
 		ClientOS:   runtime.GOOS,
 		ClientArch: runtime.GOARCH,
-	}); err != nil {
-		return fmt.Errorf("sending hello: %w", err)
+	}, onState)
+	if err != nil {
+		return senderLinkError(err, h)
 	}
+	defer link.Close()
 
-	var sessionID string
-	var iceServers []signal.ICEServer
-	var turnAvailable bool
-	var baseURL string
-	select {
-	case env := <-sigClient.Incoming:
-		if env == nil {
-			return fmt.Errorf("signaling connection lost")
-		}
-		if env.Type == signal.TypeError {
-			var e signal.Error
-			if err := env.ParsePayload(&e); err != nil {
-				return fmt.Errorf("server error (malformed payload)")
-			}
-			return signalingError(e)
-		}
-		if env.Type != signal.TypeWelcome {
-			return fmt.Errorf("unexpected message: %s", env.Type)
-		}
-		var welcome signal.Welcome
-		if err := env.ParsePayload(&welcome); err != nil {
-			return fmt.Errorf("parsing welcome: %w", err)
-		}
-		sessionID = welcome.SessionID
-		iceServers = welcome.ICEServers
-		turnAvailable = welcome.TURNAvailable
-		// Prefer client-configured URL (from -server or -url flag) over the
-		// server's canonical URL, since the client knows the address it
-		// actually connected to (e.g., LAN IP vs localhost).
-		baseURL = cfg.BaseURL
-		if baseURL == "" {
-			baseURL = welcome.BaseURL
-		}
-		if semver.IsNewer(cfg.ClientVersion, welcome.ServerVersion) {
-			h.OnUpdateAvailable(cfg.ClientVersion, welcome.ServerVersion)
-		}
-		h.OnVerbose(fmt.Sprintf("session %s: %d ICE servers, TURN available: %v", sessionID, len(iceServers), turnAvailable))
-	case <-ctx.Done():
-		return ctx.Err()
+	sessionID := welcome.SessionID
+	iceServers := welcome.ICEServers
+	turnAvailable := welcome.TURNAvailable
+	// Prefer client-configured URL (from -server or -url flag) over the
+	// server's canonical URL, since the client knows the address it
+	// actually connected to (e.g., LAN IP vs localhost).
+	baseURL := cfg.BaseURL
+	if baseURL == "" {
+		baseURL = welcome.BaseURL
 	}
+	if semver.IsNewer(cfg.ClientVersion, welcome.ServerVersion) {
+		h.OnUpdateAvailable(cfg.ClientVersion, welcome.ServerVersion)
+	}
+	h.OnVerbose(fmt.Sprintf("session %s: %d ICE servers, TURN available: %v", sessionID, len(iceServers), turnAvailable))
 
-	// Encrypt and send file-info preview (best-effort).
+	// Encrypt and send file-info preview (best-effort). The link re-sends it
+	// after a resume.
 	if metaJSON, err := json.Marshal(meta); err == nil {
 		if encBlob, err := crypto.EncryptFileInfo(seedRaw, metaJSON); err == nil {
 			encoded := base64.StdEncoding.EncodeToString(encBlob)
-			sigClient.Send(ctx, signal.TypeFileInfo, signal.FileInfo{Data: encoded})
+			link.SetFileInfo(ctx, signal.FileInfo{Data: encoded})
 		}
 	}
 
@@ -127,12 +100,21 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 		return err
 	}
 
-	// Wait for peer, exchange keys.
+	// Wait for peer (resuming the signaling session if it drops), then
+	// exchange keys.
 	var peerExchange signal.CryptoExchange
 	var receiverPub []byte
 	var peerClientType string
 	var peerParallelTCP bool
 	var peerParallelWebRTC bool
+	sigClient, pj, err := link.WaitForPeer(ctx)
+	if err != nil {
+		return senderLinkError(err, h)
+	}
+	peerClientType = pj.ClientType
+	h.OnVerbose(fmt.Sprintf("peer joined (clientType=%s)", peerClientType))
+	h.OnPhaseChanged(PhasePeerJoined)
+	h.OnPhaseChanged(PhaseKeyExchange)
 	for receiverPub == nil {
 		select {
 		case env := <-sigClient.Incoming:
@@ -140,14 +122,6 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 				return fmt.Errorf("signaling connection lost")
 			}
 			switch env.Type {
-			case signal.TypePeerJoined:
-				var pj signal.PeerJoined
-				if err := env.ParsePayload(&pj); err == nil {
-					peerClientType = pj.ClientType
-				}
-				h.OnVerbose(fmt.Sprintf("peer joined (clientType=%s)", peerClientType))
-				h.OnPhaseChanged(PhasePeerJoined)
-				h.OnPhaseChanged(PhaseKeyExchange)
 			case signal.TypeCrypto:
 				if err := env.ParsePayload(&peerExchange); err != nil {
 					return fmt.Errorf("parsing crypto: %w", err)
@@ -361,6 +335,9 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 
 	// Close signaling — no longer needed after P2P + key confirmation.
 	h.OnVerbose("closing signaling connection (P2P established)")
+	closeCtx, closeCancel := context.WithTimeout(ctx, time.Second)
+	link.CloseDone(closeCtx)
+	closeCancel()
 	sigClient.Close()
 
 	// Protocol v3 continuously drains controls and applies receiver credits.

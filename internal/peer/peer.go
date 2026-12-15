@@ -35,8 +35,12 @@ type Config struct {
 	OnCode        func(string)
 	OnPhase       func(string)
 	OnStatus      func(conn.MethodStatus)
-	OnLog         func(string)
-	PromptRelay   func(context.Context) conn.RelayAnswer
+	// OnSignalingState reports "reconnecting"/"reconnected" (creator: the
+	// share link survives signaling drops) and "sender-reconnecting"
+	// (joiner). Optional.
+	OnSignalingState func(string)
+	OnLog            func(string)
+	PromptRelay      func(context.Context) conn.RelayAnswer
 }
 
 // Result owns the established physical connection and its encrypted frame
@@ -136,24 +140,21 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	phase("connecting")
-	client, err := signal.Connect(ctx, cfg.ServerURL)
-	if err != nil {
-		return nil, fmt.Errorf("connecting to signaling server: %w", err)
-	}
-	defer client.Close()
-
+	var client *signal.Client
+	var link *signal.SenderLink
 	var welcome signal.Welcome
 	if cfg.Create {
-		if err := client.Send(ctx, signal.TypeHello, signal.Hello{
+		var w *signal.Welcome
+		link, w, err = signal.OpenSenderLink(ctx, cfg.ServerURL, signal.Hello{
 			Version: signal.ProtocolVersion, ClientType: signal.ClientTypeCLI,
 			ClientOS: runtime.GOOS, ClientArch: runtime.GOARCH,
-		}); err != nil {
-			return nil, fmt.Errorf("sending hello: %w", err)
-		}
-		welcome, err = waitWelcome(ctx, client)
+		}, cfg.OnSignalingState)
 		if err != nil {
-			return nil, err
+			return nil, mapLinkError(err)
 		}
+		defer link.Close()
+		client = link.Client()
+		welcome = *w
 		sessionID = welcome.SessionID
 		code := crypto.FormatCode(sessionID, seedEncoded)
 		phase("registered")
@@ -161,16 +162,11 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 			cfg.OnCode(code)
 		}
 	} else {
-		if err := client.Send(ctx, signal.TypeJoin, signal.Join{
-			Version: signal.ProtocolVersion, SessionID: sessionID, ClientType: signal.ClientTypeCLI,
-			ClientOS: runtime.GOOS, ClientArch: runtime.GOARCH,
-		}); err != nil {
-			return nil, fmt.Errorf("joining session: %w", err)
-		}
-		welcome, err = waitWelcome(ctx, client)
+		client, welcome, err = joinSession(ctx, cfg, sessionID, logf)
 		if err != nil {
 			return nil, err
 		}
+		defer func() { client.Close() }()
 	}
 
 	phase("key_exchange")
@@ -182,7 +178,12 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		exchange, joinedType, err := waitKeyExchange(ctx, client, peerType)
+		var pj *signal.PeerJoined
+		client, pj, err = link.WaitForPeer(ctx)
+		if err != nil {
+			return nil, mapLinkError(err)
+		}
+		exchange, joinedType, err := waitKeyExchange(ctx, client, pj.ClientType)
 		if err != nil {
 			return nil, err
 		}
@@ -266,8 +267,98 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 		cleanup()
 		return nil, fmt.Errorf("creating encrypted stream: %w", err)
 	}
+	if link != nil {
+		closeCtx, cancel := context.WithTimeout(ctx, time.Second)
+		link.CloseDone(closeCtx)
+		cancel()
+	}
 	phase("p2p_connected")
 	return &Result{Conn: result.Conn, Frames: frames, Protocol: protocol, closeFn: cleanup}, nil
+}
+
+// mapLinkError turns sender-link errors into this package's plain-text form.
+func mapLinkError(err error) error {
+	var se *signal.ServerError
+	if errors.As(err, &se) {
+		if se.Code == signal.ErrCodeVersionMismatch {
+			return fmt.Errorf("unsupported signaling protocol; upgrade the peer/server")
+		}
+		return fmt.Errorf("signaling server error: %s", se.Message)
+	}
+	return err
+}
+
+// senderReconnectWait bounds how long a joiner keeps retrying while the
+// sender is reconnecting.
+const senderReconnectWait = 10 * time.Minute
+
+// senderReconnectingError is the retryable join rejection.
+type senderReconnectingError struct{ retryAfterMs int }
+
+func (e *senderReconnectingError) Error() string {
+	return "signaling server error: the sender is reconnecting; try again shortly"
+}
+
+// joinSession connects, joins and waits for the Welcome, retrying while the
+// sender's link is reconnecting.
+func joinSession(ctx context.Context, cfg Config, sessionID string, logf func(string, ...any)) (*signal.Client, signal.Welcome, error) {
+	var deadline time.Time
+	for {
+		client, err := signal.Connect(ctx, cfg.ServerURL)
+		if err != nil {
+			if !deadline.IsZero() && ctx.Err() == nil && time.Now().Before(deadline) {
+				if err := sleepCtx(ctx, 2*time.Second); err != nil {
+					return nil, signal.Welcome{}, err
+				}
+				continue
+			}
+			return nil, signal.Welcome{}, fmt.Errorf("connecting to signaling server: %w", err)
+		}
+		if err := client.Send(ctx, signal.TypeJoin, signal.Join{
+			Version: signal.ProtocolVersion, SessionID: sessionID, ClientType: signal.ClientTypeCLI,
+			ClientOS: runtime.GOOS, ClientArch: runtime.GOARCH,
+		}); err != nil {
+			client.Close()
+			return nil, signal.Welcome{}, fmt.Errorf("joining session: %w", err)
+		}
+		welcome, err := waitWelcome(ctx, client)
+		if err == nil {
+			return client, welcome, nil
+		}
+		client.Close()
+		var rec *senderReconnectingError
+		if !errors.As(err, &rec) {
+			return nil, signal.Welcome{}, err
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(senderReconnectWait)
+			logf("sender is reconnecting; retrying join")
+			if cfg.OnSignalingState != nil {
+				cfg.OnSignalingState("sender-reconnecting")
+			}
+		}
+		delay := 2 * time.Second
+		if rec.retryAfterMs > 0 {
+			delay = min(max(time.Duration(rec.retryAfterMs)*time.Millisecond, time.Second), 15*time.Second)
+		}
+		if !time.Now().Add(delay).Before(deadline) {
+			return nil, signal.Welcome{}, err
+		}
+		if err := sleepCtx(ctx, delay); err != nil {
+			return nil, signal.Welcome{}, err
+		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func waitWelcome(ctx context.Context, client *signal.Client) (signal.Welcome, error) {
@@ -277,6 +368,10 @@ func waitWelcome(ctx context.Context, client *signal.Client) (signal.Welcome, er
 			return signal.Welcome{}, fmt.Errorf("signaling connection lost")
 		}
 		if env.Type == signal.TypeError {
+			var e signal.Error
+			if env.ParsePayload(&e) == nil && e.Code == signal.ErrCodeSenderReconnecting {
+				return signal.Welcome{}, &senderReconnectingError{retryAfterMs: e.RetryAfterMs}
+			}
 			return signal.Welcome{}, signalError(env)
 		}
 		if env.Type != signal.TypeWelcome {

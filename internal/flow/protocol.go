@@ -3,7 +3,9 @@
 package flow
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/zyno-io/sp2p/internal/crypto"
 	"github.com/zyno-io/sp2p/internal/signal"
@@ -16,6 +18,27 @@ func signalingError(e signal.Error) error {
 		return fmt.Errorf("unsupported signaling protocol; upgrade the peer/server")
 	}
 	return fmt.Errorf("server error: %s", e.Message)
+}
+
+// senderLinkError maps an error from the sender's signaling link to the
+// user-facing message and returned error the flow used before resumable links.
+func senderLinkError(err error, h Handler) error {
+	var se *signal.ServerError
+	if errors.As(err, &se) {
+		switch se.Code {
+		case signal.ErrCodeLinkExpired:
+			h.OnError("The share link expired")
+		case signal.ErrCodeLinkClosed:
+			h.OnError("The share link was closed")
+		}
+		return signalingError(signal.Error{Code: se.Code, Message: se.Message})
+	}
+	if errors.Is(err, signal.ErrLinkExpired) {
+		h.OnError("The share link expired")
+	} else if strings.HasPrefix(err.Error(), "connecting to signaling server") {
+		h.OnError("Cannot reach signaling server — check your connection")
+	}
+	return err
 }
 
 // Report only after the public-key transcript has been authenticated.

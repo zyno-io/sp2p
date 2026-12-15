@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/zyno-io/sp2p/internal/archive"
@@ -62,27 +63,39 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	// Connect to signaling server.
 	h.OnVerbose(fmt.Sprintf("connecting to signaling server: %s", cfg.ServerURL))
 	h.OnPhaseChanged(PhaseConnecting)
-	sigClient, err := signal.Connect(ctx, cfg.ServerURL)
+	dial := func() (*signal.Client, error) {
+		c, err := signal.Connect(ctx, cfg.ServerURL)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.Send(ctx, signal.TypeJoin, signal.Join{
+			Version:    signal.ProtocolVersion,
+			SessionID:  sessionID,
+			ClientType: signal.ClientTypeCLI,
+			ClientOS:   runtime.GOOS,
+			ClientArch: runtime.GOARCH,
+		}); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("sending join: %w", err)
+		}
+		return c, nil
+	}
+	sigClient, err := dial()
 	if err != nil {
-		h.OnError("Cannot reach signaling server — check your connection")
+		if strings.HasPrefix(err.Error(), "connecting to signaling server") {
+			h.OnError("Cannot reach signaling server — check your connection")
+		}
 		return nil, err
 	}
-	defer sigClient.Close()
-
-	// Join session.
-	if err := sigClient.Send(ctx, signal.TypeJoin, signal.Join{
-		Version:    signal.ProtocolVersion,
-		SessionID:  sessionID,
-		ClientType: signal.ClientTypeCLI,
-		ClientOS:   runtime.GOOS,
-		ClientArch: runtime.GOARCH,
-	}); err != nil {
-		return nil, fmt.Errorf("sending join: %w", err)
-	}
+	// sigClient is replaced when the sender is reconnecting, so close
+	// whichever is current.
+	defer func() { sigClient.Close() }()
 
 	h.OnVerbose(fmt.Sprintf("joined session %s", sessionID))
 
-	// Generate key pair and send immediately.
+	// Generate key pair and send immediately. The keypair is reused if the
+	// join is retried: a join rejected with sender_reconnecting never reached
+	// the sender, so no public key was exposed to it.
 	h.OnVerbose("generating X25519 key pair")
 	kp, err := crypto.GenerateTransferReceiver(seedRaw)
 	if err != nil {
@@ -94,14 +107,20 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	// The sender will only echo it back for CLI-to-CLI transfers (after
 	// seeing PeerJoined with clientType), so browser receivers will never
 	// enter parallel TCP negotiation. WebRTC has a separate optional hint.
-	if err := sigClient.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{
-		PublicKey:      kp.Public,
-		MLKEM768:       kp.KEMPublic,
-		ParallelTCPV3:  cfg.Parallel != 1,
-		ParallelWebRTC: cfg.Parallel != 1,
-	}); err != nil {
-		return nil, fmt.Errorf("sending public key: %w", err)
+	// A failed write is not fatal yet: the server may have rejected the join
+	// and closed the socket, and its error envelope is still readable.
+	var cryptoSendErr error
+	sendCrypto := func(c *signal.Client) error {
+		cryptoSendErr = c.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{
+			PublicKey:      kp.Public,
+			MLKEM768:       kp.KEMPublic,
+			ParallelTCPV3:  cfg.Parallel != 1,
+			ParallelWebRTC: cfg.Parallel != 1,
+		})
+		return nil
 	}
+	sendCrypto(sigClient)
+	var reconnectDeadline time.Time // set when the sender first reports reconnecting
 
 	// Wait for sender's public key and Welcome.
 	var senderExchange signal.CryptoExchange
@@ -116,6 +135,9 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		select {
 		case env := <-sigClient.Incoming:
 			if env == nil {
+				if cryptoSendErr != nil {
+					return nil, fmt.Errorf("sending public key: %w", cryptoSendErr)
+				}
 				return nil, fmt.Errorf("signaling connection lost")
 			}
 			switch env.Type {
@@ -149,6 +171,27 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 				if err := env.ParsePayload(&e); err != nil {
 					h.OnError("Server returned an invalid error")
 					return nil, fmt.Errorf("server error (malformed payload)")
+				}
+				if e.Code == signal.ErrCodeSenderReconnecting {
+					// The sender's link is alive but its socket dropped; the
+					// server closed ours. Retry the join until it returns.
+					if reconnectDeadline.IsZero() {
+						reconnectDeadline = time.Now().Add(senderReconnectWait)
+						h.OnVerbose("sender is reconnecting; retrying join")
+						signalingState(h, SignalingSenderReconnecting)
+					}
+					if time.Now().Before(reconnectDeadline) {
+						next, err := redialSender(ctx, dial, sendCrypto, e, reconnectDeadline)
+						if err != nil {
+							if ctx.Err() == nil {
+								h.OnError("Cannot reach signaling server — check your connection")
+							}
+							return nil, err
+						}
+						sigClient.Close()
+						sigClient = next
+						continue
+					}
 				}
 				switch e.Code {
 				case signal.ErrCodeSessionNotFound:
@@ -498,4 +541,51 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		Duration:   duration,
 		SavedPath:  savedPath,
 	}, nil
+}
+
+// senderReconnectWait bounds how long a receiver keeps retrying while the
+// sender is reconnecting (matches the server's default sender grace).
+const senderReconnectWait = 10 * time.Minute
+
+// signalingState reports a signaling state change to handlers that care.
+func signalingState(h Handler, state string) {
+	if sh, ok := h.(SignalingStateHandler); ok {
+		sh.OnSignalingState(state)
+	}
+}
+
+// senderRetryDelay returns how long to wait before re-joining: the server's
+// retryAfterMs hint clamped to 1-15 s, or 2 s without one.
+func senderRetryDelay(retryAfterMs int) time.Duration {
+	if retryAfterMs <= 0 {
+		return 2 * time.Second
+	}
+	return min(max(time.Duration(retryAfterMs)*time.Millisecond, time.Second), 15*time.Second)
+}
+
+// redialSender waits out the sender's reconnect, then dials, re-joins and
+// re-sends the public key, retrying dial failures (the server may itself be
+// restarting) until the deadline.
+func redialSender(ctx context.Context, dial func() (*signal.Client, error), sendCrypto func(*signal.Client) error, e signal.Error, deadline time.Time) (*signal.Client, error) {
+	delay := senderRetryDelay(e.RetryAfterMs)
+	for {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		c, err := dial()
+		if err == nil {
+			if err = sendCrypto(c); err == nil {
+				return c, nil
+			}
+			c.Close()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if time.Now().Add(delay).After(deadline) {
+			return nil, err
+		}
+	}
 }

@@ -86,6 +86,11 @@ to any transfer command to get newline-delimited JSON events. See
 .B send
 Send one or more files or folders.
 A transfer code is displayed for the receiver.
+While it waits for the receiver, the link survives brief server disconnects
+(network drops, server restarts and deploys, laptop sleep): the sender
+reconnects on its own and the code keeps working until the server's link
+lifetime ends.
+Ctrl-C ends the link.
 Use
 .B \-
 to read from stdin.
@@ -592,6 +597,18 @@ it never contains an IP address, port, ICE credential, SDP, or the
 underlying Go/Pion error text.
 This event is emitted regardless of
 .BR \-v .
+.PP
+A waiting sender whose signaling connection drops emits
+.B signaling
+events with
+.B state
+.B reconnecting
+and then
+.B reconnected
+(the share link keeps working); a receiver whose sender is reconnecting sees
+.BR sender\-reconnecting .
+.B message
+holds the same text the terminal shows.
 .PP
 An
 .B error

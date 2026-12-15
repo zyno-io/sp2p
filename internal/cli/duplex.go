@@ -19,7 +19,7 @@ import (
 func openDuplex(ctx context.Context, cfg StreamConfig, create bool, service, mode, counterpart string, r *streamReporter) (*stream.Stream, func(), error) {
 	p, err := peer.Open(ctx, peer.Config{ServerURL: cfg.ServerURL, Code: cfg.Code, Create: create,
 		LegacyCrypto: cfg.LegacyCrypto, RelayOK: cfg.RelayOK, ClientVersion: cfg.ClientVersion, Transport: cfg.Transport,
-		OnCode: r.code, OnPhase: r.phase, OnStatus: r.status, OnLog: r.log, PromptRelay: r.promptRelay})
+		OnCode: r.code, OnPhase: r.phase, OnStatus: r.status, OnLog: r.log, OnSignalingState: r.signalingState, PromptRelay: r.promptRelay})
 	if err != nil {
 		return nil, nil, err
 	}

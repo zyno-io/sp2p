@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -26,13 +28,30 @@ type Client struct {
 
 	subsMu sync.Mutex
 	subs   map[string][]chan *Envelope
+
+	// lastPing is the unix-nano time of the last server WebSocket ping (or
+	// the connect time, before the first ping arrives).
+	lastPing atomic.Int64
+}
+
+// LastPing returns when the server last pinged this connection, or when the
+// connection was established if no ping has arrived yet.
+func (c *Client) LastPing() time.Time {
+	return time.Unix(0, c.lastPing.Load())
 }
 
 // Connect establishes a WebSocket connection to the signaling server.
 // The provided ctx is only used for dialing; the read loop runs independently
 // until Close is called.
 func Connect(ctx context.Context, serverURL string) (*Client, error) {
-	conn, _, err := websocket.Dial(ctx, serverURL, nil)
+	c := &Client{}
+	c.lastPing.Store(time.Now().UnixNano())
+	conn, _, err := websocket.Dial(ctx, serverURL, &websocket.DialOptions{
+		OnPingReceived: func(context.Context, []byte) bool {
+			c.lastPing.Store(time.Now().UnixNano())
+			return true
+		},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("connecting to signaling server: %w", err)
 	}
@@ -42,13 +61,11 @@ func Connect(ctx context.Context, serverURL string) (*Client, error) {
 	// by a dial timeout.
 	readCtx, cancel := context.WithCancel(context.Background())
 
-	c := &Client{
-		conn:     conn,
-		cancel:   cancel,
-		Incoming: make(chan *Envelope, 32),
-		done:     make(chan struct{}),
-		subs:     make(map[string][]chan *Envelope),
-	}
+	c.conn = conn
+	c.cancel = cancel
+	c.Incoming = make(chan *Envelope, 32)
+	c.done = make(chan struct{})
+	c.subs = make(map[string][]chan *Envelope)
 	go c.readLoop(readCtx)
 	return c, nil
 }

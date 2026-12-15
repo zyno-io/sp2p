@@ -147,6 +147,27 @@ func (h *cliHandler) OnWarning(msg string) {
 	h.progress.ShowWarning(msg)
 }
 
+// signalingStateText is the one-line status for a flow.SignalingStateHandler
+// state, or "" for an unknown one.
+func signalingStateText(state string) string {
+	switch state {
+	case flow.SignalingReconnecting:
+		return "Connection to the server was lost — reconnecting (the link still works)…"
+	case flow.SignalingReconnected:
+		return "Reconnected."
+	case flow.SignalingSenderReconnecting:
+		return "The sender is reconnecting — waiting…"
+	}
+	return ""
+}
+
+// OnSignalingState implements flow.SignalingStateHandler.
+func (h *cliHandler) OnSignalingState(state string) {
+	if text := signalingStateText(state); text != "" {
+		h.progress.ShowStatus(text)
+	}
+}
+
 func (h *cliHandler) PromptRelay() bool {
 	h.progress.Pause()
 	result := promptRelay()

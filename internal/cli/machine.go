@@ -181,6 +181,7 @@ type machineEvent struct {
 	OutputStream     string             `json:"output_stream,omitempty"`
 	OutputData       []byte             `json:"output_data,omitempty"`
 	Phase            string             `json:"phase,omitempty"`
+	State            string             `json:"state,omitempty"`
 	SessionID        string             `json:"session_id,omitempty"`
 	Code             string             `json:"code,omitempty"`
 	ShareURL         string             `json:"share_url,omitempty"`
@@ -446,6 +447,15 @@ func (r *machineReporter) OnWarning(message string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.emitLocked(machineEvent{Event: "warning", Message: message})
+}
+
+// OnSignalingState implements flow.SignalingStateHandler. It emits a
+// "signaling" event whose state is "reconnecting", "reconnected" (sender) or
+// "sender-reconnecting" (receiver), with a human-readable message.
+func (r *machineReporter) OnSignalingState(state string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.emitLocked(machineEvent{Event: "signaling", State: state, Message: signalingStateText(state)})
 }
 
 // PromptRelay emits an actionable event instead of reading a terminal. It
