@@ -376,7 +376,14 @@ func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *w
 		}
 		// Notify the sender before tearing down the session.
 		notify(session.Sender())
-		h.sessions.RemoveSession(session)
+		if session.Resumable {
+			// Leave a resumable sender's socket open: a receiver usually
+			// leaves signaling first after a transfer, and the sender's
+			// close{done} must still reach CloseLink to end the link.
+			h.sessions.Unregister(session)
+		} else {
+			h.sessions.RemoveSession(session)
+		}
 		slog.Info("peer disconnected", "session", session.ID, "role", role(isSender))
 	}()
 
@@ -412,7 +419,7 @@ func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *w
 		// The sender permanently closes its link (never relayed).
 		if env.Type == signal.TypeClose {
 			if isSender {
-				h.sessions.CloseLink(session.ID, conn)
+				h.sessions.CloseLink(session, conn)
 				closed = true
 				return
 			}

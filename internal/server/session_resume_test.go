@@ -231,7 +231,7 @@ func TestResume_Tombstone(t *testing.T) {
 	sm, _ := newClockedManager(t, 0, 0)
 	c := idleConn(t)
 	s, _ := sm.Create(c, "1.1.1.1", resumeHello)
-	if !sm.CloseLink(s.ID, c) {
+	if !sm.CloseLink(s, c) {
 		t.Fatal("CloseLink did not act")
 	}
 	if sm.Get(s.ID) != nil || ipCount(sm, "1.1.1.1") != 0 {
@@ -245,7 +245,7 @@ func TestResume_Tombstone(t *testing.T) {
 func TestCloseLink_OnlyCurrentSender(t *testing.T) {
 	sm, _ := newClockedManager(t, 0, 0)
 	s, _ := sm.Create(idleConn(t), "1.1.1.1", resumeHello)
-	if sm.CloseLink(s.ID, idleConn(t)) {
+	if sm.CloseLink(s, idleConn(t)) {
 		t.Fatal("foreign conn closed the link")
 	}
 	if sm.Get(s.ID) == nil {
@@ -399,7 +399,7 @@ func TestReap_PrunesTombstones(t *testing.T) {
 	sm, clk := newClockedManager(t, 0, 0)
 	c := idleConn(t)
 	s, _ := sm.Create(c, "1.1.1.1", resumeHello)
-	sm.CloseLink(s.ID, c)
+	sm.CloseLink(s, c)
 	sm.reap()
 	sm.mu.RLock()
 	n := len(sm.tombstones)
@@ -421,7 +421,7 @@ func TestCreate_SkipsTombstonedIDs(t *testing.T) {
 	sm, _ := newClockedManager(t, 0, 0)
 	c := idleConn(t)
 	closed, _ := sm.Create(c, "1.1.1.1", resumeHello)
-	sm.CloseLink(closed.ID, c)
+	sm.CloseLink(closed, c)
 
 	// Force a collision with the tombstoned ID, then a fresh one.
 	ids := []string{closed.ID, closed.ID, "fresh234"}
@@ -443,7 +443,7 @@ func TestCloseLink_NonResumableNotTombstoned(t *testing.T) {
 	sm, _ := newClockedManager(t, 0, 0)
 	c := idleConn(t)
 	s, _ := sm.Create(c, "1.1.1.1", signal.Hello{Version: signal.ProtocolVersion})
-	if !sm.CloseLink(s.ID, c) {
+	if !sm.CloseLink(s, c) {
 		t.Fatal("CloseLink did not act")
 	}
 	sm.mu.RLock()
@@ -465,7 +465,7 @@ func TestTombstones_CapEvictsEarliestExpiry(t *testing.T) {
 			t.Fatal(err)
 		}
 		ids = append(ids, s.ID)
-		sm.CloseLink(s.ID, c)
+		sm.CloseLink(s, c)
 		clk.advance(time.Minute) // later closes expire later
 	}
 	sm.mu.RLock()
@@ -558,5 +558,42 @@ func TestResume_JoinableOnlyAfterFinishResume(t *testing.T) {
 		if _, err := sm.Join(id, idleConn(t), signal.ProtocolVersion); err != nil {
 			t.Fatalf("absent=%v: join after Welcome: %v", absent, err)
 		}
+	}
+}
+
+// close{done} often arrives after the receiver already left signaling and
+// removed the paired session; the link must still become unresumable.
+func TestCloseLink_AfterPairedSessionRemoved(t *testing.T) {
+	sm, _ := newClockedManager(t, 0, 0)
+	c := idleConn(t)
+	s, _ := sm.Create(c, "1.1.1.1", resumeHello)
+	if _, err := sm.Join(s.ID, idleConn(t), resumeHello.Version); err != nil {
+		t.Fatal(err)
+	}
+	sm.RemoveSession(s) // receiver teardown
+	if !sm.CloseLink(s, c) {
+		t.Fatal("close after removal was ignored")
+	}
+	if _, _, err := sm.Resume(s.ID, s.Nonce, s.ExpiresAt, idleConn(t), "1.1.1.1", signal.Resume{}); !errors.Is(err, ErrLinkClosed) {
+		t.Fatalf("resume after done: %v", err)
+	}
+}
+
+// A late close from an old socket must not touch a session that a resume
+// re-created under the same ID.
+func TestCloseLink_IgnoresRecreatedSession(t *testing.T) {
+	sm, _ := newClockedManager(t, 0, 0)
+	c := idleConn(t)
+	s, _ := sm.Create(c, "1.1.1.1", resumeHello)
+	sm.RemoveSession(s)
+	again, _, err := sm.Resume(s.ID, s.Nonce, s.ExpiresAt, idleConn(t), "1.1.1.1", signal.Resume{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sm.CloseLink(s, c) {
+		t.Fatal("stale close acted on a re-created session")
+	}
+	if sm.Get(s.ID) != again {
+		t.Fatal("re-created session was removed")
 	}
 }

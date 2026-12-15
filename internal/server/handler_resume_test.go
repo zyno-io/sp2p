@@ -463,3 +463,36 @@ func TestFileInfo_RateLimited(t *testing.T) {
 		t.Fatalf("status after limit: %d", last)
 	}
 }
+
+// After a transfer the receiver usually leaves signaling before the sender
+// sends close{done}. The sender's socket must stay open so the done still
+// closes the link for good.
+func TestResumeFlow_DoneAfterReceiverLeft(t *testing.T) {
+	srv, _, wsURL := startResumeServer(t, Config{ConfigDir: t.TempDir()})
+	sender, w := helloResume(t, wsURL)
+	recv := wsConnect(t, wsURL)
+	wsSend(t, recv, signal.TypeJoin, signal.Join{Version: signal.ProtocolVersion, SessionID: w.SessionID})
+	if env := wsRead(t, recv); env.Type != signal.TypeWelcome {
+		t.Fatalf("receiver: %s", env.Type)
+	}
+	if env := wsRead(t, sender); env.Type != signal.TypePeerJoined {
+		t.Fatalf("sender: %s", env.Type)
+	}
+	recv.Close(websocket.StatusNormalClosure, "")
+	if env := wsRead(t, sender); env.Type != signal.TypePeerLeft {
+		t.Fatalf("sender after receiver left: %s", env.Type)
+	}
+	waitFor(t, "session unregistered", func() bool { return srv.sessions.Get(w.SessionID) == nil })
+
+	wsSend(t, sender, signal.TypeClose, signal.Close{Reason: signal.CloseReasonDone})
+	waitFor(t, "tombstone", func() bool {
+		srv.sessions.mu.RLock()
+		defer srv.sessions.mu.RUnlock()
+		_, ok := srv.sessions.tombstones[w.SessionID]
+		return ok
+	})
+	r := sendResume(t, wsURL, w.SessionID, w.ResumeToken)
+	if e := readError(t, r); e.Code != signal.ErrCodeLinkClosed {
+		t.Fatalf("resume after done: %+v", e)
+	}
+}

@@ -322,6 +322,19 @@ func (sm *SessionManager) RemoveSession(s *Session) {
 	}
 }
 
+// Unregister removes s from the manager, like RemoveSession, but closes no
+// connections. Returns false if s is no longer the registered session.
+func (sm *SessionManager) Unregister(s *Session) bool {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if cur, ok := sm.sessions[s.ID]; !ok || cur != s {
+		return false
+	}
+	delete(sm.sessions, s.ID)
+	sm.decIP(s.IP)
+	return true
+}
+
 func (sm *SessionManager) decIP(ip string) {
 	if ip == "" {
 		return
@@ -485,14 +498,27 @@ func (sm *SessionManager) Resume(id string, nonce [8]byte, exp time.Time, conn *
 }
 
 // CloseLink permanently closes a link at the sender's request. Only the
-// current sender socket may do this. The ID is tombstoned until the link
+// session's sender socket may do this. The ID is tombstoned until the link
 // would have expired, so it cannot be resumed or reissued.
-func (sm *SessionManager) CloseLink(id string, conn *websocket.Conn) bool {
+//
+// The session may already be gone: once paired, a receiver that leaves
+// signaling first removes it, and the sender's close{done} arrives after.
+// The link must still be tombstoned then, or its token could re-create it.
+// A session that a later resume re-created under the same ID is left alone.
+func (sm *SessionManager) CloseLink(s *Session, conn *websocket.Conn) bool {
+	id := s.ID
 	sm.mu.Lock()
-	s, ok := sm.sessions[id]
-	if !ok || s.Sender() != conn {
+	cur, ok := sm.sessions[id]
+	if s.Sender() != conn || (ok && cur != s) {
 		sm.mu.Unlock()
 		return false
+	}
+	if !ok {
+		if s.Resumable {
+			sm.addTombstone(id, s.ExpiresAt)
+		}
+		sm.mu.Unlock()
+		return true
 	}
 	delete(sm.sessions, id)
 	sm.decIP(s.IP)
