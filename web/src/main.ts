@@ -163,6 +163,9 @@ async function connectAndJoin(
       let wait: number;
       let kind: JoinWait;
       if (err instanceof SignalError) {
+        // The server answered, so any earlier outage is over: a later one
+        // gets its own connection-failure allowance.
+        connectFailSince = 0;
         // session_not_found is retryable only when the server says so (it
         // does shortly after a restart, while links are being restored).
         const retryable = err.code === "sender_reconnecting" ||
