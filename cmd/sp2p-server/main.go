@@ -5,12 +5,14 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	sp2p "github.com/zyno-io/sp2p"
@@ -44,7 +46,32 @@ func main() {
 	maxSessions := flag.Int("max-sessions", envInt("SP2P_MAX_SESSIONS", 0), "global session cap, 0 = default 1000 (env: SP2P_MAX_SESSIONS)")
 	maxSessionsPerIP := flag.Int("max-sessions-per-ip", envInt("SP2P_MAX_SESSIONS_PER_IP", 0), "per-IP session cap, 0 = default 10 (env: SP2P_MAX_SESSIONS_PER_IP)")
 	configDir := flag.String("config-dir", envOr("SP2P_CONFIG_DIR", defaultConfigDir()), "directory for persistent data like ACME certs (env: SP2P_CONFIG_DIR)")
+	linkTTL := flag.String("link-ttl", envOr("SP2P_LINK_TTL", "24h"), "how long a resumable share link stays valid, max 168h (env: SP2P_LINK_TTL)")
+	senderGrace := flag.String("sender-grace", envOr("SP2P_SENDER_GRACE", "10m"), "how long a waiting session survives without its sender socket, max 1h (env: SP2P_SENDER_GRACE)")
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage: sp2p-server [flags]\n\nResume tokens are signed with <config-dir>/resume.key (created on first start).\nSP2P_RESUME_KEY (base64, 32 bytes) overrides the key file; SP2P_RESUME_KEY_PREV\nstill accepts tokens signed by a previous key.\n\nFlags:\n")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+
+	linkTTLDur, err := time.ParseDuration(*linkTTL)
+	if err != nil {
+		slog.Error("invalid --link-ttl", "err", err)
+		os.Exit(1)
+	}
+	if linkTTLDur <= 0 || linkTTLDur > 7*24*time.Hour {
+		slog.Error("--link-ttl must be positive and at most 168h")
+		os.Exit(1)
+	}
+	senderGraceDur, err := time.ParseDuration(*senderGrace)
+	if err != nil {
+		slog.Error("invalid --sender-grace", "err", err)
+		os.Exit(1)
+	}
+	if senderGraceDur <= 0 || senderGraceDur > time.Hour {
+		slog.Error("--sender-grace must be positive and at most one hour")
+		os.Exit(1)
+	}
 
 	// Validate TURN credential modes are mutually exclusive.
 	if *turnSecret != "" && (*turnUsername != "" || *turnPassword != "") {
@@ -145,13 +172,15 @@ func main() {
 		ACME:             *acme,
 		ACMEEmail:        *acmeEmail,
 		ConfigDir:        *configDir,
+		LinkTTL:          linkTTLDur,
+		SenderGrace:      senderGraceDur,
 	})
 	if err != nil {
 		slog.Error("server init failed", "err", err)
 		os.Exit(1)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	go func() {

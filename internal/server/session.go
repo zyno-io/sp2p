@@ -30,6 +30,32 @@ var (
 	ErrSessionNotFound      = errors.New("session not found")
 	ErrSessionFull          = errors.New("session already has a receiver")
 	ErrPeerVersion          = errors.New("protocol version mismatch with sender")
+	ErrSenderReconnecting   = errors.New("sender is reconnecting")
+	ErrLinkClosed           = errors.New("link was closed by its sender")
+	ErrSessionIDTaken       = errors.New("session ID is taken by another session")
+	ErrSessionBusy          = errors.New("session already has a receiver")
+	ErrResumeRateLimited    = errors.New("too many resumes for this session")
+)
+
+const (
+	// DefaultLinkTTL is how long a resumable link stays valid.
+	DefaultLinkTTL = 24 * time.Hour
+	// DefaultSenderGrace is how long a waiting session survives without its sender socket.
+	DefaultSenderGrace = 10 * time.Minute
+
+	maxResumesPerMinute = 10
+)
+
+// DetachResult describes what Detach did with a session.
+type DetachResult int
+
+const (
+	// DetachStale means the socket was superseded or the session is gone; nothing changed.
+	DetachStale DetachResult = iota
+	// DetachKept means the session stays alive, waiting for its sender to resume.
+	DetachKept
+	// DetachRemoved means the session was deleted.
+	DetachRemoved
 )
 
 // Unambiguous alphabet: excludes 0, 1, i, l, o to avoid confusion.
@@ -42,19 +68,36 @@ type Session struct {
 	SenderClientType string // "cli", "browser", or ""
 	SenderVersion    int    // protocol version from hello
 	CreatedAt        time.Time
-	LastSeen         time.Time
-	Sender           *websocket.Conn
+	LastSeen         time.Time // guarded by SessionManager.mu
+	sender           atomic.Pointer[websocket.Conn]
 	receiver         atomic.Pointer[websocket.Conn]
 	joinedAt         atomic.Int64           // unix nanos when receiver joined (0 = not yet joined)
 	fileInfo         atomic.Pointer[string] // encrypted file metadata (set by sender, read via HTTP)
 	turnOnce         sync.Once
 	turnServers      []signal.ICEServer
+
+	// Resume state, guarded by SessionManager.mu.
+	Resumable         bool
+	Nonce             [8]byte
+	ExpiresAt         time.Time // link expiry (resumable only)
+	DetachedAt        time.Time // zero while a sender socket is attached
+	resumeWindowStart time.Time
+	resumeCount       int
+}
+
+// Sender returns the sender connection, or nil while detached (safe for concurrent access).
+func (s *Session) Sender() *websocket.Conn {
+	return s.sender.Load()
+}
+
+func (s *Session) setSender(conn *websocket.Conn) {
+	s.sender.Store(conn)
 }
 
 // CloseConns closes both sender and receiver WebSocket connections (best-effort).
 func (s *Session) CloseConns() {
-	if s.Sender != nil {
-		s.Sender.Close(websocket.StatusGoingAway, "session ended")
+	if sender := s.Sender(); sender != nil {
+		sender.Close(websocket.StatusGoingAway, "session ended")
 	}
 	if recv := s.Receiver(); recv != nil {
 		recv.Close(websocket.StatusGoingAway, "session ended")
@@ -102,6 +145,10 @@ type SessionManager struct {
 	maxSessionsPerIP int
 	done             chan struct{}
 	stopOnce         sync.Once
+	linkTTL          time.Duration
+	senderGrace      time.Duration
+	tombstones       map[string]time.Time // closed link ID -> link expiry
+	now              func() time.Time
 }
 
 // NewSessionManager creates a new session manager and starts the reaper.
@@ -119,9 +166,26 @@ func NewSessionManager(maxTotal, maxPerIP int) *SessionManager {
 		maxTotalSessions: maxTotal,
 		maxSessionsPerIP: maxPerIP,
 		done:             make(chan struct{}),
+		linkTTL:          DefaultLinkTTL,
+		senderGrace:      DefaultSenderGrace,
+		tombstones:       make(map[string]time.Time),
+		now:              time.Now,
 	}
 	go sm.reapLoop()
 	return sm
+}
+
+// SetResumePolicy sets the link lifetime and the grace period a waiting
+// session survives without its sender. Zero values keep the defaults.
+func (sm *SessionManager) SetResumePolicy(linkTTL, grace time.Duration) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if linkTTL > 0 {
+		sm.linkTTL = linkTTL
+	}
+	if grace > 0 {
+		sm.senderGrace = grace
+	}
 }
 
 // Create creates a new session for the given sender connection.
@@ -144,21 +208,33 @@ func (sm *SessionManager) Create(sender *websocket.Conn, ip string, hello ...sig
 		if err != nil {
 			return nil, err
 		}
-		if _, exists := sm.sessions[id]; !exists {
-			break
+		if _, exists := sm.sessions[id]; exists {
+			continue
 		}
+		if _, closed := sm.tombstones[id]; closed {
+			continue
+		}
+		break
 	}
 
+	now := sm.now()
 	s := &Session{
 		ID:        id,
 		IP:        ip,
-		CreatedAt: time.Now(),
-		LastSeen:  time.Now(),
-		Sender:    sender,
+		CreatedAt: now,
+		LastSeen:  now,
 	}
+	s.setSender(sender)
 	if len(hello) != 0 {
 		s.SenderClientType = hello[0].ClientType
 		s.SenderVersion = hello[0].Version
+		if hello[0].Resume {
+			s.Resumable = true
+			if _, err := rand.Read(s.Nonce[:]); err != nil {
+				return nil, fmt.Errorf("crypto/rand: %w", err)
+			}
+			s.ExpiresAt = now.Add(sm.linkTTL)
+		}
 	}
 	sm.sessions[id] = s
 	sm.ipCounts[ip]++
@@ -176,6 +252,9 @@ func (sm *SessionManager) Join(id string, receiver *websocket.Conn, version ...i
 	if !ok {
 		return nil, ErrSessionNotFound
 	}
+	if !s.DetachedAt.IsZero() {
+		return nil, ErrSenderReconnecting
+	}
 	if len(version) != 0 && version[0] != s.SenderVersion {
 		return nil, ErrPeerVersion
 	}
@@ -183,7 +262,7 @@ func (sm *SessionManager) Join(id string, receiver *websocket.Conn, version ...i
 		return nil, ErrSessionFull
 	}
 	s.SetReceiver(receiver)
-	s.LastSeen = time.Now()
+	s.LastSeen = sm.now()
 	return s, nil
 }
 
@@ -199,7 +278,7 @@ func (sm *SessionManager) Touch(id string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	if s, ok := sm.sessions[id]; ok {
-		s.LastSeen = time.Now()
+		s.LastSeen = sm.now()
 	}
 }
 
@@ -248,20 +327,175 @@ func (sm *SessionManager) reapLoop() {
 
 func (sm *SessionManager) reap() {
 	sm.mu.Lock()
-	now := time.Now()
+	now := sm.now()
 	var expired []*Session
 	for id, s := range sm.sessions {
-		if now.Sub(s.CreatedAt) > sessionMaxAge || now.Sub(s.LastSeen) > sessionIdleMax {
+		if sm.sessionExpired(s, now) {
 			expired = append(expired, s)
 			delete(sm.sessions, id)
 			sm.decIP(s.IP)
 		}
 	}
+	for id, exp := range sm.tombstones {
+		if !now.Before(exp) {
+			delete(sm.tombstones, id)
+		}
+	}
 	sm.mu.Unlock()
 	// Close connections outside the lock to avoid blocking.
 	for _, s := range expired {
-		slog.Info("session reaped", "session", s.ID, "age", time.Since(s.CreatedAt).Round(time.Second), "idle", time.Since(s.LastSeen).Round(time.Second))
+		slog.Info("session reaped", "session", s.ID, "age", now.Sub(s.CreatedAt).Round(time.Second), "idle", now.Sub(s.LastSeen).Round(time.Second))
 		s.CloseConns()
+	}
+}
+
+// sessionExpired reports whether the reaper should remove s. Caller holds sm.mu.
+func (sm *SessionManager) sessionExpired(s *Session, now time.Time) bool {
+	if !s.Resumable {
+		return now.Sub(s.CreatedAt) > sessionMaxAge || now.Sub(s.LastSeen) > sessionIdleMax
+	}
+	if !now.Before(s.ExpiresAt) {
+		return true
+	}
+	if !s.DetachedAt.IsZero() {
+		return now.Sub(s.DetachedAt) > sm.senderGrace
+	}
+	if now.Sub(s.LastSeen) > sessionIdleMax {
+		return true
+	}
+	if joined := s.JoinedAt(); !joined.IsZero() && now.Sub(joined) > sessionMaxAge {
+		return true
+	}
+	return false
+}
+
+// Detach handles a sender socket going away. A resumable, unpaired, unexpired
+// session is kept (detached) so the sender can resume; anything else is
+// removed. Callers send peer-left and close the receiver after DetachRemoved.
+func (sm *SessionManager) Detach(id string, conn *websocket.Conn) DetachResult {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	s, ok := sm.sessions[id]
+	if !ok || s.Sender() != conn {
+		return DetachStale
+	}
+	now := sm.now()
+	if s.Resumable && s.Receiver() == nil && now.Before(s.ExpiresAt) {
+		s.setSender(nil)
+		s.DetachedAt = now
+		return DetachKept
+	}
+	delete(sm.sessions, id)
+	sm.decIP(s.IP)
+	return DetachRemoved
+}
+
+// Resume re-attaches a sender to session id, recreating the session if the
+// server no longer has it (for example after a restart). It returns the
+// previous sender connection, if any, so the caller can close it.
+func (sm *SessionManager) Resume(id string, nonce [8]byte, exp time.Time, conn *websocket.Conn, ip string, info signal.Resume) (*Session, *websocket.Conn, error) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	if _, closed := sm.tombstones[id]; closed {
+		return nil, nil, ErrLinkClosed
+	}
+	now := sm.now()
+	s, ok := sm.sessions[id]
+	if !ok {
+		if len(sm.sessions) >= sm.maxTotalSessions {
+			return nil, nil, ErrTooManySessions
+		}
+		if sm.ipCounts[ip] >= sm.maxSessionsPerIP {
+			return nil, nil, ErrTooManySessionsForIP
+		}
+		s = &Session{
+			ID:               id,
+			IP:               ip,
+			SenderClientType: info.ClientType,
+			SenderVersion:    info.Version,
+			CreatedAt:        now,
+			LastSeen:         now,
+			Resumable:        true,
+			Nonce:            nonce,
+			ExpiresAt:        exp,
+		}
+		s.setSender(conn)
+		sm.sessions[id] = s
+		sm.ipCounts[ip]++
+		return s, nil, nil
+	}
+
+	if !s.Resumable || s.Nonce != nonce {
+		return nil, nil, ErrSessionIDTaken
+	}
+	if s.Receiver() != nil {
+		return nil, nil, ErrSessionBusy
+	}
+	if s.resumeWindowStart.IsZero() || now.Sub(s.resumeWindowStart) >= time.Minute {
+		s.resumeWindowStart, s.resumeCount = now, 0
+	}
+	s.resumeCount++
+	if s.resumeCount > maxResumesPerMinute {
+		return nil, nil, ErrResumeRateLimited
+	}
+	if s.IP != ip {
+		if sm.ipCounts[ip] >= sm.maxSessionsPerIP {
+			return nil, nil, ErrTooManySessionsForIP
+		}
+		sm.decIP(s.IP)
+		sm.ipCounts[ip]++
+		s.IP = ip
+	}
+	old := s.Sender()
+	s.setSender(conn)
+	s.DetachedAt = time.Time{}
+	s.LastSeen = now
+	s.SenderClientType = info.ClientType
+	s.SenderVersion = info.Version
+	return s, old, nil
+}
+
+// CloseLink permanently closes a link at the sender's request. Only the
+// current sender socket may do this. The ID is tombstoned until the link
+// would have expired, so it cannot be resumed or reissued.
+func (sm *SessionManager) CloseLink(id string, conn *websocket.Conn) bool {
+	sm.mu.Lock()
+	s, ok := sm.sessions[id]
+	if !ok || s.Sender() != conn {
+		sm.mu.Unlock()
+		return false
+	}
+	delete(sm.sessions, id)
+	sm.decIP(s.IP)
+	exp := s.ExpiresAt
+	if !s.Resumable {
+		exp = sm.now().Add(sm.linkTTL)
+	}
+	sm.tombstones[id] = exp
+	sm.mu.Unlock()
+	if recv := s.Receiver(); recv != nil {
+		recv.Close(websocket.StatusGoingAway, "session ended")
+	}
+	return true
+}
+
+// CloseAll closes every sender and receiver connection without deleting
+// sessions. Used on shutdown so clients see a restart and can resume.
+func (sm *SessionManager) CloseAll(code websocket.StatusCode, reason string) {
+	sm.mu.RLock()
+	var conns []*websocket.Conn
+	for _, s := range sm.sessions {
+		if c := s.Sender(); c != nil {
+			conns = append(conns, c)
+		}
+		if c := s.Receiver(); c != nil {
+			conns = append(conns, c)
+		}
+	}
+	sm.mu.RUnlock()
+	for _, c := range conns {
+		c.Close(code, reason)
 	}
 }
 

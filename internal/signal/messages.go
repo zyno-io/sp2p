@@ -30,6 +30,12 @@ const (
 	TypeTransferComplete = "transfer-complete" // Client reports transfer stats to server
 	TypePeerLeft         = "peer-left"         // Server notifies that the other peer disconnected
 	TypeError            = "error"
+
+	// Additive types. Old peers never send these and the server never relays them.
+	TypeResume = "resume" // Sender re-attaches to an existing session (payload: Resume)
+	TypePing   = "ping"   // Application-level liveness probe; the server replies with pong
+	TypePong   = "pong"   // Reply to ping (empty payload)
+	TypeClose  = "close"  // Sender permanently closes its link (payload: Close)
 )
 
 // Envelope wraps every signaling message with a type discriminator.
@@ -50,6 +56,12 @@ type Hello struct {
 	ClientType string `json:"clientType,omitempty"`
 	ClientOS   string `json:"clientOS,omitempty"`
 	ClientArch string `json:"clientArch,omitempty"`
+	// Resume asks the server to issue a resume token for this session.
+	// Additive: old servers ignore it and old clients never send it.
+	Resume bool `json:"resume,omitempty"`
+	// ClientApp identifies the host app (e.g. desktop, ios, ios-clip,
+	// android). Informational only and never trusted. Additive.
+	ClientApp string `json:"clientApp,omitempty"`
 }
 
 // Welcome is the server's response to Hello, containing the session ID.
@@ -61,7 +73,49 @@ type Welcome struct {
 	PeerClientType string      `json:"peerClientType,omitempty"`
 	ServerVersion  string      `json:"serverVersion,omitempty"`
 	BaseURL        string      `json:"baseUrl,omitempty"`
+	// Features lists optional server capabilities (FeatureResume,
+	// FeaturePing). Additive: old clients ignore it.
+	Features []string `json:"features,omitempty"`
+	// ResumeToken lets the sender re-attach to this session after its socket
+	// drops. Sent only to senders that set Hello.Resume. Additive.
+	ResumeToken string `json:"resumeToken,omitempty"`
+	// LinkExpiresAt is when the resumable link expires (unix seconds). Additive.
+	LinkExpiresAt int64 `json:"linkExpiresAt,omitempty"`
+	// Resumed is true when this welcome answers a Resume. Additive.
+	Resumed bool `json:"resumed,omitempty"`
+	// PeerResumable is set in the receiver's welcome when the sender can
+	// resume, so a dropped sender may come back. Additive.
+	PeerResumable bool `json:"peerResumable,omitempty"`
 }
+
+// Optional server features advertised in Welcome.Features.
+const (
+	FeatureResume = "resume"
+	FeaturePing   = "ping"
+)
+
+// Resume is sent by a sender to re-attach to an existing session using the
+// token from a previous Welcome. Additive: old servers reject unknown types.
+type Resume struct {
+	Version    int    `json:"version"`
+	SessionID  string `json:"sessionId"`
+	Token      string `json:"token"`
+	ClientType string `json:"clientType,omitempty"`
+	ClientOS   string `json:"clientOS,omitempty"`
+	ClientArch string `json:"clientArch,omitempty"`
+	ClientApp  string `json:"clientApp,omitempty"`
+}
+
+// Close is sent by a sender to permanently close its link. Additive.
+type Close struct {
+	Reason string `json:"reason"`
+}
+
+// Close reasons carried by Close.Reason.
+const (
+	CloseReasonCancel = "cancel"
+	CloseReasonDone   = "done"
+)
 
 // TURNCredentials delivers TURN relay credentials to a client.
 // Sent by the server in response to a relay-retry signal.
@@ -83,6 +137,8 @@ type Join struct {
 	ClientType string `json:"clientType,omitempty"`
 	ClientOS   string `json:"clientOS,omitempty"`
 	ClientArch string `json:"clientArch,omitempty"`
+	// ClientApp identifies the host app; informational only. Additive.
+	ClientApp string `json:"clientApp,omitempty"`
 }
 
 // PeerJoined notifies the sender that a receiver has joined.
@@ -178,6 +234,9 @@ const (
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// RetryAfterMs hints when a retryable error may be retried. Additive:
+	// old clients ignore it.
+	RetryAfterMs int `json:"retryAfterMs,omitempty"`
 }
 
 // Error codes used in signaling.
@@ -187,6 +246,15 @@ const (
 	ErrCodeSessionFull     = "session_full"
 	ErrCodeVersionMismatch = "version_mismatch"
 	ErrCodeInternal        = "internal"
+
+	// Additive codes; old clients treat unknown codes as generic errors.
+	ErrCodeSenderReconnecting = "sender_reconnecting" // retryable: the sender is reconnecting
+	ErrCodeResumeRejected     = "resume_rejected"
+	ErrCodeLinkExpired        = "link_expired"
+	ErrCodeLinkClosed         = "link_closed"
+	ErrCodeSessionBusy        = "session_busy"
+	ErrCodeSessionIDTaken     = "session_id_taken"
+	ErrCodeRateLimited        = "rate_limited"
 )
 
 // NewEnvelope creates an Envelope from a typed payload.

@@ -37,6 +37,9 @@ type SignalHandler struct {
 	turnIssued     int
 	turnByIP       map[string]int
 	pingInterval   time.Duration // WebSocket keepalive interval (0 = defaultPingInterval)
+	resume         *resumeKeys   // resume token keys (nil = resume disabled)
+	startedAt      time.Time     // when this handler was created (restart grace for receivers)
+	senderGrace    time.Duration // how long a detached sender may take to come back
 }
 
 // defaultPingInterval keeps proxied sockets well inside Cloudflare's ~100 s
@@ -57,7 +60,17 @@ func NewSignalHandler(sessions *SessionManager, serverVersion string, baseURL st
 		trustProxy:     trustProxy,
 		stats:          stats,
 		socketsByIP:    make(map[string]int),
+		startedAt:      time.Now(),
+		senderGrace:    sessions.senderGrace,
 	}
+}
+
+// features lists the optional capabilities advertised in sender Welcomes.
+func (h *SignalHandler) features() []string {
+	if h.resume != nil {
+		return []string{signal.FeaturePing, signal.FeatureResume}
+	}
+	return []string{signal.FeaturePing}
 }
 
 func (h *SignalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -133,8 +146,10 @@ func (h *SignalHandler) handleConnection(ctx context.Context, conn *websocket.Co
 		h.handleSender(ctx, conn, &env, ip, bindSession)
 	case signal.TypeJoin:
 		h.handleReceiver(ctx, conn, &env, bindSession)
+	case signal.TypeResume:
+		h.handleResume(ctx, conn, &env, ip, bindSession)
 	default:
-		sendError(ctx, conn, signal.ErrCodeInvalidMessage, "expected hello or join")
+		sendError(ctx, conn, signal.ErrCodeInvalidMessage, "expected hello, join or resume")
 	}
 }
 
@@ -149,10 +164,14 @@ func (h *SignalHandler) handleSender(ctx context.Context, conn *websocket.Conn, 
 		return
 	}
 
-	session, err := h.sessions.Create(conn, ip, hello)
+	effective := hello
+	if h.resume == nil {
+		effective.Resume = false
+	}
+	session, err := h.sessions.Create(conn, ip, effective)
 	if err != nil {
 		if errors.Is(err, ErrTooManySessionsForIP) {
-			sendError(ctx, conn, "rate_limited", "too many active sessions from this IP")
+			sendError(ctx, conn, signal.ErrCodeRateLimited, "too many active sessions from this IP")
 		} else if errors.Is(err, ErrTooManySessions) {
 			sendError(ctx, conn, "server_busy", "server is at capacity, try again later")
 		} else {
@@ -165,15 +184,92 @@ func (h *SignalHandler) handleSender(ctx context.Context, conn *websocket.Conn, 
 	h.stats.RecordAttempt()
 
 	// Send welcome with session ID, STUN servers, and TURN availability flag.
-	sendMessage(ctx, conn, signal.TypeWelcome, signal.Welcome{
+	welcome := signal.Welcome{
 		SessionID:     session.ID,
 		ICEServers:    h.stunServers,
 		TURNAvailable: h.hasTURN(),
 		ServerVersion: h.versionForPlatform(hello.ClientOS, hello.ClientArch),
 		BaseURL:       h.baseURL,
-	})
+		Features:      h.features(),
+	}
+	if session.Resumable {
+		welcome.ResumeToken = h.resume.mint(session.ID, session.Nonce, session.ExpiresAt)
+		welcome.LinkExpiresAt = session.ExpiresAt.Unix()
+	}
+	sendMessage(ctx, conn, signal.TypeWelcome, welcome)
 
 	// Relay messages until disconnect.
+	h.relayLoop(ctx, session, conn, true)
+}
+
+func (h *SignalHandler) handleResume(ctx context.Context, conn *websocket.Conn, env *signal.Envelope, ip string, bindSession func(string)) {
+	var rs signal.Resume
+	if err := env.ParsePayload(&rs); err != nil {
+		sendError(ctx, conn, signal.ErrCodeInvalidMessage, "invalid resume payload")
+		return
+	}
+	if rs.Version < signal.MinProtocolVersion || rs.Version > signal.ProtocolVersion {
+		sendError(ctx, conn, signal.ErrCodeVersionMismatch, "unsupported protocol version")
+		return
+	}
+	if h.resume == nil {
+		sendError(ctx, conn, signal.ErrCodeResumeRejected, "resume is not supported by this server")
+		return
+	}
+	id, nonce, exp, err := h.resume.verify(rs.Token, h.sessions.now())
+	if err != nil {
+		if errors.Is(err, errLinkExpired) {
+			sendError(ctx, conn, signal.ErrCodeLinkExpired, "this link has expired")
+		} else {
+			sendError(ctx, conn, signal.ErrCodeResumeRejected, "invalid resume token")
+		}
+		return
+	}
+	if id != rs.SessionID {
+		sendError(ctx, conn, signal.ErrCodeResumeRejected, "invalid resume token")
+		return
+	}
+
+	session, old, err := h.sessions.Resume(id, nonce, exp, conn, ip, rs)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrLinkClosed):
+			sendError(ctx, conn, signal.ErrCodeLinkClosed, "this link was closed")
+		case errors.Is(err, ErrSessionIDTaken):
+			sendError(ctx, conn, signal.ErrCodeSessionIDTaken, "session ID is not available")
+		case errors.Is(err, ErrSessionBusy):
+			sendError(ctx, conn, signal.ErrCodeSessionBusy, "a receiver is already connected to this session")
+		case errors.Is(err, ErrResumeRateLimited):
+			sendErrorRetry(ctx, conn, signal.ErrCodeRateLimited, "too many resume attempts", 10000)
+		case errors.Is(err, ErrTooManySessionsForIP):
+			sendError(ctx, conn, signal.ErrCodeRateLimited, "too many active sessions from this IP")
+		case errors.Is(err, ErrTooManySessions):
+			sendError(ctx, conn, "server_busy", "server is at capacity, try again later")
+		default:
+			sendError(ctx, conn, "internal_error", "failed to resume session")
+		}
+		return
+	}
+	bindSession(session.ID)
+	if old != nil && old != conn {
+		// Close waits for the peer's close handshake (up to 5s); don't hold up
+		// the new socket behind a stalled old one.
+		go old.Close(websocket.StatusPolicyViolation, "superseded")
+	}
+	slog.Info("sender resumed", "session", session.ID, "clientType", rs.ClientType)
+
+	sendMessage(ctx, conn, signal.TypeWelcome, signal.Welcome{
+		SessionID:     session.ID,
+		ICEServers:    h.stunServers,
+		TURNAvailable: h.hasTURN(),
+		ServerVersion: h.versionForPlatform(rs.ClientOS, rs.ClientArch),
+		BaseURL:       h.baseURL,
+		Features:      h.features(),
+		ResumeToken:   h.resume.mint(session.ID, nonce, exp),
+		LinkExpiresAt: exp.Unix(),
+		Resumed:       true,
+	})
+
 	h.relayLoop(ctx, session, conn, true)
 }
 
@@ -194,8 +290,15 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 			sendError(ctx, conn, signal.ErrCodeVersionMismatch, err.Error())
 		} else if errors.Is(err, ErrSessionFull) {
 			sendError(ctx, conn, signal.ErrCodeSessionFull, "someone has already connected to this session")
+		} else if errors.Is(err, ErrSenderReconnecting) {
+			sendErrorRetry(ctx, conn, signal.ErrCodeSenderReconnecting, "the sender is reconnecting; try again shortly", 2000)
 		} else {
-			sendError(ctx, conn, signal.ErrCodeSessionNotFound, "transfer session not found")
+			// Just after a restart, resuming senders have not come back yet.
+			retry := 0
+			if time.Since(h.startedAt) < h.senderGrace {
+				retry = 5000
+			}
+			sendErrorRetry(ctx, conn, signal.ErrCodeSessionNotFound, "transfer session not found", retry)
 		}
 		return
 	}
@@ -217,12 +320,15 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 		PeerClientType: session.SenderClientType,
 		ServerVersion:  h.versionForPlatform(join.ClientOS, join.ClientArch),
 		BaseURL:        h.baseURL,
+		PeerResumable:  session.Resumable,
 	})
 
 	// Notify sender that receiver has joined (include receiver's client type).
-	sendMessage(ctx, session.Sender, signal.TypePeerJoined, signal.PeerJoined{
-		ClientType: join.ClientType,
-	})
+	if sender := session.Sender(); sender != nil {
+		sendMessage(ctx, sender, signal.TypePeerJoined, signal.PeerJoined{
+			ClientType: join.ClientType,
+		})
+	}
 	h.stats.RecordConnected()
 
 	// Relay messages until disconnect.
@@ -230,20 +336,36 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 }
 
 func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *websocket.Conn, isSender bool) {
+	closed := false
 	defer func() {
-		// Notify the other peer before tearing down the session.
-		var peer *websocket.Conn
-		if isSender {
-			peer = session.Receiver()
-		} else {
-			peer = session.Sender
-		}
-		if peer != nil {
-			// Use a fresh context since the original may already be cancelled.
+		// Use a fresh context since the original may already be cancelled.
+		notify := func(peer *websocket.Conn) {
+			if peer == nil {
+				return
+			}
 			notifyCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			sendMessage(notifyCtx, peer, signal.TypePeerLeft, signal.PeerLeft{})
 			cancel()
 		}
+		if isSender {
+			if closed {
+				slog.Info("link closed by sender", "session", session.ID)
+				return
+			}
+			switch h.sessions.Detach(session.ID, conn) {
+			case DetachStale:
+				slog.Info("sender socket superseded or session gone", "session", session.ID)
+			case DetachKept:
+				slog.Info("sender detached", "session", session.ID)
+			case DetachRemoved:
+				notify(session.Receiver())
+				session.CloseConns()
+				slog.Info("peer disconnected", "session", session.ID, "role", role(isSender))
+			}
+			return
+		}
+		// Notify the sender before tearing down the session.
+		notify(session.Sender())
 		h.sessions.Remove(session.ID)
 		slog.Info("peer disconnected", "session", session.ID, "role", role(isSender))
 	}()
@@ -271,6 +393,22 @@ func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *w
 			continue
 		}
 
+		// Application-level liveness probe from either side (never relayed).
+		if env.Type == signal.TypePing {
+			sendMessage(ctx, conn, signal.TypePong, struct{}{})
+			continue
+		}
+
+		// The sender permanently closes its link (never relayed).
+		if env.Type == signal.TypeClose {
+			if isSender {
+				h.sessions.CloseLink(session.ID, conn)
+				closed = true
+				return
+			}
+			continue
+		}
+
 		// Handle file-info from sender (store on session, don't relay).
 		// Must be before the peer-nil check since sender sends this before receiver joins.
 		if env.Type == signal.TypeFileInfo && isSender {
@@ -295,7 +433,7 @@ func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *w
 		if isSender {
 			peer = session.Receiver()
 		} else {
-			peer = session.Sender
+			peer = session.Sender()
 		}
 		if peer == nil {
 			continue // peer not yet connected
@@ -336,7 +474,7 @@ func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *w
 				}
 			})
 			if len(session.turnServers) == 0 {
-				sendError(ctx, conn, "rate_limited", "TURN issuance capacity exceeded")
+				sendError(ctx, conn, signal.ErrCodeRateLimited, "TURN issuance capacity exceeded")
 				return
 			}
 			sendMessage(ctx, conn, signal.TypeTURNCredentials, signal.TURNCredentials{
@@ -397,6 +535,10 @@ func sendMessage(ctx context.Context, conn *websocket.Conn, msgType string, payl
 
 func sendError(ctx context.Context, conn *websocket.Conn, code, message string) {
 	sendMessage(ctx, conn, signal.TypeError, signal.Error{Code: code, Message: message})
+}
+
+func sendErrorRetry(ctx context.Context, conn *websocket.Conn, code, message string, retryAfterMs int) {
+	sendMessage(ctx, conn, signal.TypeError, signal.Error{Code: code, Message: message, RetryAfterMs: retryAfterMs})
 }
 
 func relayMessage(ctx context.Context, conn *websocket.Conn, data []byte) {

@@ -41,9 +41,33 @@ Default:
 .IR http://localhost:8080 .
 .TP
 .BI \-config\-dir " dir"
-Directory for persistent data such as ACME certificates.
+Directory for persistent data such as ACME certificates and the resume token
+key (\fIresume.key\fR).
 Default:
 .IR ~/.config/sp2p .
+.SS Resumable Links
+.TP
+.BI \-link\-ttl " duration"
+How long a resumable share link stays valid, at most 168h.
+Default:
+.IR 24h .
+.TP
+.BI \-sender\-grace " duration"
+How long a waiting session survives after its sender's signaling socket drops,
+so the sender can resume it, at most 1h.
+Default:
+.IR 10m .
+.PP
+Senders that support resuming receive a signed resume token. The token is
+authenticated with a 32-byte key read from
+.I resume.key
+in the config directory, which is created (mode 0600) on first start. Set
+.B SP2P_RESUME_KEY
+(base64, 32 bytes) to override the key file, and
+.B SP2P_RESUME_KEY_PREV
+to keep accepting tokens signed by a previous key during rotation. Without a
+config directory the key is ephemeral and tokens do not survive a restart.
+There are no flags for these secrets.
 .SS TLS
 .TP
 .B \-acme
@@ -118,7 +142,14 @@ Flag	Variable
 \-turn\-password	SP2P_TURN_PASSWORD
 \-turn\-secret	SP2P_TURN_SECRET
 \-turn\-ttl	SP2P_TURN_TTL
+\-link\-ttl	SP2P_LINK_TTL
+\-sender\-grace	SP2P_SENDER_GRACE
 .TE
+.PP
+Two variables have no flag:
+.B SP2P_RESUME_KEY
+and
+.BR SP2P_RESUME_KEY_PREV .
 .SH EXAMPLES
 Run a local development server:
 .PP
@@ -180,8 +211,21 @@ Signaling sockets have a ten-second first-message deadline, bounded global
 and per-IP admission, and per-socket traffic limits. The server pings each
 socket every 30 seconds; a pong keeps its session alive, so a sender can wait
 for its receiver until the one-hour session limit. A session ends when either
-peer disconnects or after five minutes without a live connection. Public TURN deployments
+peer disconnects or after five minutes without a live connection, except that
+a resumable sender's session waits up to the sender grace period for the sender
+to reconnect. On SIGINT or SIGTERM the server closes every signaling socket
+with a service-restart status so clients can reconnect and resume. Public TURN deployments
 must configure and test the example coturn policy plus an egress firewall.
+.SH FILES
+.TP
+.I ~/.config/sp2p/resume.key
+32-byte key (mode 0600) that signs resume tokens. Created on first start.
+Keep it with the server's other persistent data; replacing it invalidates
+outstanding resume tokens unless the old key is saved as
+.IR resume.key.prev .
+.TP
+.I ~/.config/sp2p/resume.key.prev
+Optional previous key, accepted for verification only.
 .SH SEE ALSO
 .BR sp2p (1)
 .SH AUTHORS

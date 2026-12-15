@@ -6,6 +6,10 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+### Added
+
+- Add server support for resumable sender links: the server issues a signed resume token, keeps a waiting session for a grace period (`-sender-grace`, default 10m) after the sender's socket drops, and lets the sender reclaim the same session ID, including after a server restart (the signing key lives in `<config-dir>/resume.key`). Links expire after `-link-ttl` (default 24h). Also adds application-level `ping`/`pong` and `close` signaling messages, a rate limit on `/api/file-info/`, and closes sockets with a restart status on SIGTERM. Clients adopt resuming in a later release; the signaling protocol version is unchanged and old clients behave as before.
+
 ### Fixed
 
 - Keep a waiting sender's session alive for as long as its signaling connection answers the server's keepalive pings, up to the one-hour session limit. Before, a sender that sent no messages was removed after five minutes, and the link stopped working.

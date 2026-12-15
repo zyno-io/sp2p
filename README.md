@@ -487,10 +487,14 @@ When TLS is active and `-addr` is not set, the server listens on `:443`.
 | `-tls-key` | `SP2P_TLS_KEY` | | TLS private key file |
 | `-acme` | `SP2P_ACME` | `false` | Enable ACME auto-certificates |
 | `-acme-email` | `SP2P_ACME_EMAIL` | | ACME contact email |
-| `-config-dir` | `SP2P_CONFIG_DIR` | | Persistent data directory (required for ACME) |
+| `-config-dir` | `SP2P_CONFIG_DIR` | | Persistent data directory (required for ACME; also holds `resume.key`, the resume token key, which is created on first start) |
 | `-turn-servers` | `SP2P_TURN_SERVERS` | | Comma-separated TURN server URLs |
 | `-turn-secret` | `SP2P_TURN_SECRET` | | Shared secret for ephemeral TURN credentials |
 | `-turn-ttl` | `SP2P_TURN_TTL` | `5m` | Lifetime of ephemeral TURN credentials, at most 1h |
+| `-link-ttl` | `SP2P_LINK_TTL` | `24h` | Lifetime of resumable share links, at most 168h |
+| `-sender-grace` | `SP2P_SENDER_GRACE` | `10m` | How long a waiting session survives without its sender socket, at most 1h |
+| | `SP2P_RESUME_KEY` | | Base64 32-byte key for resume tokens; overrides `<config-dir>/resume.key` (no flag) |
+| | `SP2P_RESUME_KEY_PREV` | | Previous key, still accepted for verification during rotation (no flag) |
 | `-turn-username` | `SP2P_TURN_USERNAME` | | TURN static username (mutually exclusive with `-turn-secret`) |
 | `-turn-password` | `SP2P_TURN_PASSWORD` | | TURN static password (mutually exclusive with `-turn-secret`) |
 

@@ -31,6 +31,8 @@ sp2p.io also serves the browser app and the one-shot bootstrap scripts, so this 
 - the encrypted file metadata described above
 This state is removed when either peer disconnects, when the session has had no live connection for five minutes, or one hour after the session started, whichever comes first.
 
+For a link whose sender supports resuming, the server keeps this state (the session ID, the encrypted file metadata and the IP counters) for up to a grace period, ten minutes by default, after the sender's connection drops, so the sender can reconnect to the same link. If the sender closes the link, the server keeps only the session ID, as a marker that stops it being reused, until the link would have expired (24 hours by default). The server signs resume tokens with a secret key stored in its config directory; the tokens contain the session ID but are not stored by the server.
+
 The server also keeps the IP addresses of connected peers, and per-IP counters, to apply rate and abuse limits. These are kept only in memory, used for nothing else, and never written to disk or to its logs.
 
 Peers exchange connection candidates through the server so they can connect directly. These include IP addresses and ports, and the server relays them without storing them.
