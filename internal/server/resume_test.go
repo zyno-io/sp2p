@@ -195,3 +195,14 @@ func TestLoadResumeKeys_Ephemeral(t *testing.T) {
 		t.Fatal("expected distinct ephemeral keys")
 	}
 }
+
+func TestLoadResumeKeys_UnusableConfigDirFallsBack(t *testing.T) {
+	t.Setenv(resumeKeyEnv, "")
+	// A config "dir" that is a regular file: reads and MkdirAll fail.
+	f := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(f, []byte("x"), 0o600)
+	k, err := loadResumeKeys(f)
+	if err != nil || len(k.cur) != resumeKeyLen {
+		t.Fatalf("expected ephemeral fallback, got %v", err)
+	}
+}

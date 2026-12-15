@@ -492,7 +492,7 @@ When TLS is active and `-addr` is not set, the server listens on `:443`.
 | `-turn-secret` | `SP2P_TURN_SECRET` | | Shared secret for ephemeral TURN credentials |
 | `-turn-ttl` | `SP2P_TURN_TTL` | `5m` | Lifetime of ephemeral TURN credentials, at most 1h |
 | `-link-ttl` | `SP2P_LINK_TTL` | `24h` | Lifetime of resumable share links, at most 168h |
-| `-sender-grace` | `SP2P_SENDER_GRACE` | `10m` | How long a waiting session survives without its sender socket, at most 1h |
+| `-sender-grace` | `SP2P_SENDER_GRACE` | `10m` | How long the server keeps a session after its sender's socket drops, at most 1h; the sender can still re-create the same link ID with its token until `-link-ttl` expires |
 | | `SP2P_RESUME_KEY` | | Base64 32-byte key for resume tokens; overrides `<config-dir>/resume.key` (no flag) |
 | | `SP2P_RESUME_KEY_PREV` | | Previous key, still accepted for verification during rotation (no flag) |
 | `-turn-username` | `SP2P_TURN_USERNAME` | | TURN static username (mutually exclusive with `-turn-secret`) |
@@ -503,6 +503,7 @@ When TLS is active and `-addr` is not set, the server listens on `:443`.
 Things to check before rolling out 0.5.0 on an existing deployment:
 
 - **Reverse proxies must be listed explicitly.** `-trust-proxy` now requires `-trusted-proxies` with the real proxy addresses, for example `-trust-proxy -trusted-proxies 127.0.0.1/32,::1/128` for a local proxy. Never use an all-address CIDR. Forwarded chains are read from the trusted side, so a direct client cannot spoof its address. `SP2P_TRUST_PROXY=false` or `0` disables trust.
+- **Persist `/config` (or set `SP2P_RESUME_KEY`)**: it holds `resume.key`. Without a stable key, resume tokens stop working after each restart or redeploy.
 - **Containers run as UID/GID 65532** and use `/config`. Make persistent mounts writable by that identity. Prefer a reverse proxy that terminates TLS on 443 and forwards to container port 8080. Binding low ports inside the container for native TLS or ACME needs an explicit low-port capability; do not switch the image back to root. Verify ACME renewal and volume permissions in staging.
 - **Signaling admission is bounded.** The server admits at most `2 × max-sessions + 64` sockets globally and `2 × max-sessions-per-ip + 4` per IP, requires a first message within 10 seconds, and allows 600 messages and 4 MiB per minute per registered socket.
 - **Public relays need their own policy.** The [coturn example](deploy/turnserver.conf.example) is a starting point. Add secrets, TLS and address settings, and an egress firewall that blocks private, loopback, link-local, translated IPv6, and any organization-specific ranges. Confirm allocation, bandwidth, and expiry behavior in staging. Expiring an application credential does not revoke a relay allocation that already exists.

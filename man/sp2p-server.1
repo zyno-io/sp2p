@@ -53,8 +53,10 @@ Default:
 .IR 24h .
 .TP
 .BI \-sender\-grace " duration"
-How long a waiting session survives after its sender's signaling socket drops,
-so the sender can resume it, at most 1h.
+How long the server keeps a session whose sender's signaling socket dropped,
+before dropping it, at most 1h. The sender can still re-create the same link ID
+with its resume token until the link expires
+.RB ( \-link\-ttl ).
 Default:
 .IR 10m .
 .PP
@@ -66,7 +68,11 @@ in the config directory, which is created (mode 0600) on first start. Set
 (base64, 32 bytes) to override the key file, and
 .B SP2P_RESUME_KEY_PREV
 to keep accepting tokens signed by a previous key during rotation. Without a
-config directory the key is ephemeral and tokens do not survive a restart.
+config directory, or if it cannot be read or written, the key is ephemeral and
+tokens do not survive a restart. Persist the config directory (\fI/config\fR in
+the container) or set
+.BR SP2P_RESUME_KEY ,
+otherwise resume tokens stop working after each restart or redeploy.
 There are no flags for these secrets.
 .SS TLS
 .TP
@@ -213,7 +219,11 @@ socket every 30 seconds; a pong keeps its session alive, so a sender can wait
 for its receiver until the one-hour session limit. A session ends when either
 peer disconnects or after five minutes without a live connection, except that
 a resumable sender's session waits up to the sender grace period for the sender
-to reconnect. On SIGINT or SIGTERM the server closes every signaling socket
+to reconnect, and lives until the link expires (\fB\-link\-ttl\fR, default 24 hours)
+while the sender is connected or reconnecting; older clients keep the
+one-hour, remove-on-disconnect behavior. Closed resumable links are remembered
+in memory only, so a closed link is refused until it expires or the server
+restarts. On SIGINT or SIGTERM the server closes every signaling socket
 with a service-restart status so clients can reconnect and resume. Public TURN deployments
 must configure and test the example coturn policy plus an egress firewall.
 .SH FILES

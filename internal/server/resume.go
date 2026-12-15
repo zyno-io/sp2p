@@ -43,6 +43,9 @@ type resumeKeys struct {
 // loadResumeKeys resolves the token keys: environment first, then
 // <configDir>/resume.key (created on first use), else an ephemeral key.
 func loadResumeKeys(configDir string) (*resumeKeys, error) {
+	if os.Getenv(resumeKeyEnv) == "" && os.Getenv(resumeKeyPrevEnv) != "" {
+		slog.Warn(resumeKeyPrevEnv + " is ignored without " + resumeKeyEnv)
+	}
 	if v := os.Getenv(resumeKeyEnv); v != "" {
 		cur, err := decodeResumeKey(v)
 		if err != nil {
@@ -57,13 +60,41 @@ func loadResumeKeys(configDir string) (*resumeKeys, error) {
 		return k, nil
 	}
 	if configDir == "" {
-		cur := make([]byte, resumeKeyLen)
-		if _, err := rand.Read(cur); err != nil {
-			return nil, fmt.Errorf("crypto/rand: %w", err)
-		}
 		slog.Info("resume tokens will not survive restart: no config dir")
-		return &resumeKeys{cur: cur}, nil
+		return ephemeralResumeKeys()
 	}
+	k, err := loadResumeKeyFiles(configDir)
+	if err != nil {
+		var bad *resumeKeyFormatError
+		if errors.As(err, &bad) {
+			return nil, err // corrupt key file: operator must fix it
+		}
+		slog.Warn("resume key unavailable; resume tokens will not survive restart", "err", err)
+		return ephemeralResumeKeys()
+	}
+	return k, nil
+}
+
+// resumeKeyFormatError reports a key file with the wrong size.
+type resumeKeyFormatError struct {
+	path string
+	got  int
+}
+
+func (e *resumeKeyFormatError) Error() string {
+	return fmt.Sprintf("resume key %s: want %d bytes, got %d", e.path, resumeKeyLen, e.got)
+}
+
+func ephemeralResumeKeys() (*resumeKeys, error) {
+	cur := make([]byte, resumeKeyLen)
+	if _, err := rand.Read(cur); err != nil {
+		return nil, fmt.Errorf("crypto/rand: %w", err)
+	}
+	return &resumeKeys{cur: cur}, nil
+}
+
+// loadResumeKeyFiles reads (creating on first use) the key files in configDir.
+func loadResumeKeyFiles(configDir string) (*resumeKeys, error) {
 
 	path := filepath.Join(configDir, resumeKeyFile)
 	cur, err := os.ReadFile(path)
@@ -74,7 +105,7 @@ func loadResumeKeys(configDir string) (*resumeKeys, error) {
 		return nil, fmt.Errorf("resume key: %w", err)
 	}
 	if len(cur) != resumeKeyLen {
-		return nil, fmt.Errorf("resume key %s: want %d bytes, got %d", path, resumeKeyLen, len(cur))
+		return nil, &resumeKeyFormatError{path, len(cur)}
 	}
 	k := &resumeKeys{cur: cur}
 	prevPath := filepath.Join(configDir, resumeKeyPrev)
@@ -82,7 +113,7 @@ func loadResumeKeys(configDir string) (*resumeKeys, error) {
 	switch {
 	case err == nil:
 		if len(prev) != resumeKeyLen {
-			return nil, fmt.Errorf("resume key %s: want %d bytes, got %d", prevPath, resumeKeyLen, len(prev))
+			return nil, &resumeKeyFormatError{prevPath, len(prev)}
 		}
 		k.prev = prev
 	case !errors.Is(err, os.ErrNotExist):
@@ -112,6 +143,10 @@ func createResumeKeyFile(dir, path string) ([]byte, error) {
 		return nil, err
 	}
 	if _, err := tmp.Write(key); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return nil, err
 	}

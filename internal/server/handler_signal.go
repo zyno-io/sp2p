@@ -40,6 +40,8 @@ type SignalHandler struct {
 	resume         *resumeKeys   // resume token keys (nil = resume disabled)
 	startedAt      time.Time     // when this handler was created (restart grace for receivers)
 	senderGrace    time.Duration // how long a detached sender may take to come back
+	draining       atomic.Bool   // set during shutdown: refuse new sockets
+	teardowns      atomic.Int64  // completed relayLoop teardowns (tests wait on this)
 }
 
 // defaultPingInterval keeps proxied sockets well inside Cloudflare's ~100 s
@@ -74,6 +76,10 @@ func (h *SignalHandler) features() []string {
 }
 
 func (h *SignalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.draining.Load() {
+		http.Error(w, "server restarting", http.StatusServiceUnavailable)
+		return
+	}
 	ip := extractIP(r, h.trustProxy, h.trustedProxies...)
 	h.socketMu.Lock()
 	if h.sockets >= 2*h.sessions.maxTotalSessions+64 || h.socketsByIP[ip] >= 2*h.sessions.maxSessionsPerIP+4 {
@@ -338,6 +344,7 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *websocket.Conn, isSender bool) {
 	closed := false
 	defer func() {
+		defer h.teardowns.Add(1)
 		// Use a fresh context since the original may already be cancelled.
 		notify := func(peer *websocket.Conn) {
 			if peer == nil {
@@ -366,7 +373,7 @@ func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *w
 		}
 		// Notify the sender before tearing down the session.
 		notify(session.Sender())
-		h.sessions.Remove(session.ID)
+		h.sessions.RemoveSession(session)
 		slog.Info("peer disconnected", "session", session.ID, "role", role(isSender))
 	}()
 

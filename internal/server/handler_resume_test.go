@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,7 +63,8 @@ func sendResume(t *testing.T, wsURL, id, token string) *websocket.Conn {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// Generous: a stalled websocket close handshake takes 5s to give up.
+	deadline := time.Now().Add(15 * time.Second)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -147,7 +149,7 @@ func TestResumeFlow_Supersede(t *testing.T) {
 	}
 
 	// Its teardown must not remove or detach the session.
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, "old socket teardown", func() bool { return srv.signalHandler.teardowns.Load() >= 1 })
 	s := srv.sessions.Get(w.SessionID)
 	if s == nil || s.Sender() == nil {
 		t.Fatal("session lost after supersede")
@@ -379,5 +381,85 @@ func TestConfig_ResumeBounds(t *testing.T) {
 		if _, err := New(cfg); err == nil {
 			t.Fatalf("expected error for %+v", cfg)
 		}
+	}
+}
+
+func TestShutdown_BoundedByContextAndDrains(t *testing.T) {
+	srv, ts, wsURL := startResumeServer(t, Config{ConfigDir: t.TempDir()})
+	for i := 0; i < 3; i++ {
+		// Stop reading after the welcome so the close handshake stalls.
+		helloResume(t, wsURL)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	srv.Shutdown(ctx)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("Shutdown took %v", d)
+	}
+	resp, err := http.Get(ts.URL + "/ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("ws during drain: %d", resp.StatusCode)
+	}
+}
+
+func TestStaleReceiverTeardownKeepsResumedSession(t *testing.T) {
+	srv, _, wsURL := startResumeServer(t, Config{ConfigDir: t.TempDir()})
+	sender, w := helloResume(t, wsURL)
+	recv := wsConnect(t, wsURL) // never reads again: its close handshake stalls
+	wsSend(t, recv, signal.TypeJoin, signal.Join{Version: signal.ProtocolVersion, SessionID: w.SessionID})
+	wsRead(t, recv)
+	wsRead(t, sender)
+
+	sender.CloseNow()
+	waitFor(t, "session removal", func() bool { return srv.sessions.Get(w.SessionID) == nil })
+	s2 := sendResume(t, wsURL, w.SessionID, w.ResumeToken)
+	if env := wsRead(t, s2); env.Type != signal.TypeWelcome {
+		t.Fatalf("resume: %s", env.Type)
+	}
+	// Both old teardowns (sender, then the stalled receiver) must finish.
+	waitFor(t, "receiver teardown", func() bool { return srv.signalHandler.teardowns.Load() >= 2 })
+	if srv.sessions.Get(w.SessionID) == nil {
+		t.Fatal("stale receiver teardown removed the resumed session")
+	}
+	wsSend(t, s2, signal.TypePing, struct{}{})
+	if env := wsRead(t, s2); env.Type != signal.TypePong {
+		t.Fatalf("resumed sender socket lost: %s", env.Type)
+	}
+}
+
+func TestCloseLink_NotifiesReceiver(t *testing.T) {
+	_, _, wsURL := startResumeServer(t, Config{ConfigDir: t.TempDir()})
+	sender, w := helloResume(t, wsURL)
+	recv := wsConnect(t, wsURL)
+	wsSend(t, recv, signal.TypeJoin, signal.Join{Version: signal.ProtocolVersion, SessionID: w.SessionID})
+	wsRead(t, recv)
+	wsRead(t, sender)
+	wsSend(t, sender, signal.TypeClose, signal.Close{Reason: signal.CloseReasonDone})
+	if env := wsRead(t, recv); env.Type != signal.TypePeerLeft {
+		t.Fatalf("receiver got %s, want peer-left", env.Type)
+	}
+}
+
+func TestFileInfo_RateLimited(t *testing.T) {
+	_, ts, _ := startResumeServer(t, Config{ConfigDir: t.TempDir()})
+	var last int
+	for i := 0; i < 125; i++ {
+		resp, err := http.Get(ts.URL + "/api/file-info/abcd2345")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		last = resp.StatusCode
+		if i < 120 && last == http.StatusTooManyRequests {
+			t.Fatalf("limited early at request %d", i)
+		}
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("status after limit: %d", last)
 	}
 }

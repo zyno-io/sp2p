@@ -49,7 +49,7 @@ func (c *testClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 func newClockedManager(t *testing.T, maxTotal, maxPerIP int) (*SessionManager, *testClock) {
 	t.Helper()
 	sm := NewSessionManager(maxTotal, maxPerIP)
-	t.Cleanup(sm.Stop)
+	sm.Stop() // no background reaper: tests drive reap() with the fake clock
 	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
 	sm.mu.Lock()
 	sm.now = clk.now
@@ -418,26 +418,95 @@ func TestReap_PrunesTombstones(t *testing.T) {
 }
 
 func TestCreate_SkipsTombstonedIDs(t *testing.T) {
-	sm, _ := newClockedManager(t, 0, 1000)
-	// Tombstone nearly the entire space is infeasible, so tombstone a sample
-	// and check created IDs never hit it while the loop does consult the map.
-	sm.mu.Lock()
-	for i := 0; i < 1000; i++ {
-		id, _ := generateID(sessionIDLength)
-		sm.tombstones[id] = sm.now().Add(time.Hour)
+	sm, _ := newClockedManager(t, 0, 0)
+	c := idleConn(t)
+	closed, _ := sm.Create(c, "1.1.1.1", resumeHello)
+	sm.CloseLink(closed.ID, c)
+
+	// Force a collision with the tombstoned ID, then a fresh one.
+	ids := []string{closed.ID, closed.ID, "fresh234"}
+	sm.genID = func() (string, error) {
+		id := ids[0]
+		ids = ids[1:]
+		return id, nil
 	}
-	sm.mu.Unlock()
-	for i := 0; i < 200; i++ {
-		s, err := sm.Create(nil, "", signal.Hello{})
+	s, err := sm.Create(idleConn(t), "1.1.1.2", resumeHello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.ID != "fresh234" || len(ids) != 0 {
+		t.Fatalf("issued %s, remaining %v", s.ID, ids)
+	}
+}
+
+func TestCloseLink_NonResumableNotTombstoned(t *testing.T) {
+	sm, _ := newClockedManager(t, 0, 0)
+	c := idleConn(t)
+	s, _ := sm.Create(c, "1.1.1.1", signal.Hello{Version: signal.ProtocolVersion})
+	if !sm.CloseLink(s.ID, c) {
+		t.Fatal("CloseLink did not act")
+	}
+	sm.mu.RLock()
+	n := len(sm.tombstones)
+	sm.mu.RUnlock()
+	if n != 0 {
+		t.Fatalf("non-resumable link tombstoned: %d", n)
+	}
+}
+
+func TestTombstones_CapEvictsEarliestExpiry(t *testing.T) {
+	sm, clk := newClockedManager(t, 0, 1000)
+	sm.maxTombstones = 3
+	var ids []string
+	for i := 0; i < 4; i++ {
+		c := idleConn(t)
+		s, err := sm.Create(c, "1.1.1.1", resumeHello)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sm.mu.RLock()
-		_, bad := sm.tombstones[s.ID]
-		sm.mu.RUnlock()
-		if bad {
-			t.Fatalf("issued tombstoned ID %s", s.ID)
+		ids = append(ids, s.ID)
+		sm.CloseLink(s.ID, c)
+		clk.advance(time.Minute) // later closes expire later
+	}
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if len(sm.tombstones) != 3 {
+		t.Fatalf("tombstones: %d, want 3", len(sm.tombstones))
+	}
+	if _, ok := sm.tombstones[ids[0]]; ok {
+		t.Fatal("earliest-expiring tombstone not evicted")
+	}
+	for _, id := range ids[1:] {
+		if _, ok := sm.tombstones[id]; !ok {
+			t.Fatalf("tombstone %s evicted", id)
 		}
+	}
+}
+
+func TestRemoveSession_OnlyIfCurrent(t *testing.T) {
+	sm, _ := newClockedManager(t, 0, 0)
+	c := idleConn(t)
+	old, _ := sm.Create(c, "1.1.1.1", resumeHello)
+	if got := sm.Detach(old.ID, c); got != DetachKept {
+		t.Fatal(got)
+	}
+	// Simulate removal and re-creation under the same ID.
+	sm.mu.Lock()
+	delete(sm.sessions, old.ID)
+	sm.decIP(old.IP)
+	sm.mu.Unlock()
+	c2 := idleConn(t)
+	cur, _, err := sm.Resume(old.ID, old.Nonce, old.ExpiresAt, c2, "1.1.1.1", signal.Resume{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm.RemoveSession(old)
+	if sm.Get(old.ID) != cur || ipCount(sm, "1.1.1.1") != 1 {
+		t.Fatal("stale RemoveSession removed the re-created session")
+	}
+	sm.RemoveSession(cur)
+	if sm.Get(old.ID) != nil || ipCount(sm, "1.1.1.1") != 0 {
+		t.Fatal("RemoveSession did not remove the current session")
 	}
 }
 
@@ -445,7 +514,7 @@ func TestCloseAll_KeepsSessions(t *testing.T) {
 	sm, _ := newClockedManager(t, 0, 0)
 	c := idleConn(t)
 	s, _ := sm.Create(c, "1.1.1.1", resumeHello)
-	sm.CloseAll(websocket.StatusServiceRestart, "server restarting")
+	sm.CloseAll(context.Background(), websocket.StatusServiceRestart, "server restarting")
 	if sm.Get(s.ID) == nil {
 		t.Fatal("CloseAll removed session")
 	}

@@ -62,6 +62,7 @@ type Server struct {
 	http            *http.Server
 	certReloader    *CertReloader
 	acme            *ACMEManager
+	signalHandler   *SignalHandler
 }
 
 // New creates a new signaling server.
@@ -239,6 +240,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		config:          cfg,
 		sessions:        sessions,
+		signalHandler:   signalHandler,
 		limiter:         wsLimiter,
 		fileInfoLimiter: fileInfoLimiter,
 		stats:           stats,
@@ -299,7 +301,9 @@ func (s *Server) Start() error {
 // Shutdown gracefully shuts down the server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	// Tell clients the server is restarting so resumable senders reconnect.
-	s.sessions.CloseAll(websocket.StatusServiceRestart, "server restarting")
+	// Refuse new sockets first so clients don't resume into this process.
+	s.signalHandler.draining.Store(true)
+	s.sessions.CloseAll(ctx, websocket.StatusServiceRestart, "server restarting")
 	s.sessions.Stop()
 	s.limiter.Stop()
 	s.fileInfoLimiter.Stop()

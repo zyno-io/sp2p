@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -44,6 +45,9 @@ const (
 	DefaultSenderGrace = 10 * time.Minute
 
 	maxResumesPerMinute = 10
+
+	// DefaultMaxTombstones caps the closed-link marker map.
+	DefaultMaxTombstones = 100_000
 )
 
 // DetachResult describes what Detach did with a session.
@@ -147,7 +151,9 @@ type SessionManager struct {
 	stopOnce         sync.Once
 	linkTTL          time.Duration
 	senderGrace      time.Duration
-	tombstones       map[string]time.Time // closed link ID -> link expiry
+	tombstones       map[string]time.Time // closed resumable link ID -> link expiry
+	maxTombstones    int
+	genID            func() (string, error) // session ID generator (injectable for tests)
 	now              func() time.Time
 }
 
@@ -169,6 +175,8 @@ func NewSessionManager(maxTotal, maxPerIP int) *SessionManager {
 		linkTTL:          DefaultLinkTTL,
 		senderGrace:      DefaultSenderGrace,
 		tombstones:       make(map[string]time.Time),
+		maxTombstones:    DefaultMaxTombstones,
+		genID:            func() (string, error) { return generateID(sessionIDLength) },
 		now:              time.Now,
 	}
 	go sm.reapLoop()
@@ -204,7 +212,7 @@ func (sm *SessionManager) Create(sender *websocket.Conn, ip string, hello ...sig
 	var id string
 	for {
 		var err error
-		id, err = generateID(sessionIDLength)
+		id, err = sm.genID()
 		if err != nil {
 			return nil, err
 		}
@@ -292,6 +300,22 @@ func (sm *SessionManager) Remove(id string) {
 	}
 	sm.mu.Unlock()
 	// Close connections outside the lock to avoid blocking.
+	if ok {
+		s.CloseConns()
+	}
+}
+
+// RemoveSession deletes s only if it is still the registered session for its
+// ID (IDs are reused by Resume), and closes its connections.
+func (sm *SessionManager) RemoveSession(s *Session) {
+	sm.mu.Lock()
+	cur, ok := sm.sessions[s.ID]
+	ok = ok && cur == s
+	if ok {
+		delete(sm.sessions, s.ID)
+		sm.decIP(s.IP)
+	}
+	sm.mu.Unlock()
 	if ok {
 		s.CloseConns()
 	}
@@ -468,21 +492,43 @@ func (sm *SessionManager) CloseLink(id string, conn *websocket.Conn) bool {
 	}
 	delete(sm.sessions, id)
 	sm.decIP(s.IP)
-	exp := s.ExpiresAt
-	if !s.Resumable {
-		exp = sm.now().Add(sm.linkTTL)
+	// Only resumable links have a token to block; non-resumable IDs are
+	// not tombstoned so clients cannot fill the map.
+	if s.Resumable {
+		sm.addTombstone(id, s.ExpiresAt)
 	}
-	sm.tombstones[id] = exp
 	sm.mu.Unlock()
 	if recv := s.Receiver(); recv != nil {
+		notifyCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		sendMessage(notifyCtx, recv, signal.TypePeerLeft, signal.PeerLeft{})
+		cancel()
 		recv.Close(websocket.StatusGoingAway, "session ended")
 	}
 	return true
 }
 
+// addTombstone records a closed link. At the cap it evicts the entry with the
+// earliest expiry. Caller holds sm.mu.
+func (sm *SessionManager) addTombstone(id string, exp time.Time) {
+	if _, ok := sm.tombstones[id]; !ok && len(sm.tombstones) >= sm.maxTombstones {
+		var oldID string
+		var oldExp time.Time
+		first := true
+		for k, v := range sm.tombstones {
+			if first || v.Before(oldExp) {
+				oldID, oldExp, first = k, v, false
+			}
+		}
+		delete(sm.tombstones, oldID)
+	}
+	sm.tombstones[id] = exp
+}
+
 // CloseAll closes every sender and receiver connection without deleting
-// sessions. Used on shutdown so clients see a restart and can resume.
-func (sm *SessionManager) CloseAll(code websocket.StatusCode, reason string) {
+// sessions. Used on shutdown so clients see a restart and can resume. The
+// closes run in parallel; connections that have not completed the close
+// handshake when ctx ends are dropped.
+func (sm *SessionManager) CloseAll(ctx context.Context, code websocket.StatusCode, reason string) {
 	sm.mu.RLock()
 	var conns []*websocket.Conn
 	for _, s := range sm.sessions {
@@ -494,8 +540,24 @@ func (sm *SessionManager) CloseAll(code websocket.StatusCode, reason string) {
 		}
 	}
 	sm.mu.RUnlock()
+	var wg sync.WaitGroup
 	for _, c := range conns {
-		c.Close(code, reason)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.Close(code, reason)
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		// A Close stuck in its handshake cannot be interrupted, and CloseNow
+		// waits for it, so drop the stragglers without blocking shutdown.
+		for _, c := range conns {
+			go c.CloseNow()
+		}
 	}
 }
 
