@@ -56,6 +56,7 @@ import {
 import { log } from "./log";
 import { createTar, type TarArchive } from "./tar";
 import { showQRModal, closeQRModal } from "./qr";
+import { ResumableSender, SignalError } from "./resumable-sender";
 
 const MULTI_FILE_ARCHIVE_NAME = "sp2p-received-folder.tar";
 
@@ -86,7 +87,11 @@ function waitForWithErrors(
     const onMain = (env: Envelope) => { cleanup(); resolve(env); };
     const onError = (env: Envelope) => {
       cleanup();
-      reject(new Error(env.payload?.message || env.payload?.code || "Server error"));
+      reject(new SignalError(
+        env.payload?.message || env.payload?.code || "Server error",
+        env.payload?.code,
+        env.payload?.retryAfterMs,
+      ));
     };
     const onPeerLeft = () => { cleanup(); reject(new Error("Peer disconnected")); };
     const onClose = () => { cleanup(); reject(new Error(`Connection closed while waiting for ${type}`)); };
@@ -97,6 +102,40 @@ function waitForWithErrors(
     sigClient.on("_closed", onClose);
     sigClient.on("_error", onClose);
   });
+}
+
+// "3:45 PM", with the date added when the link outlives today.
+function formatLinkExpiry(expiresAtMs: number): string {
+  const when = new Date(expiresAtMs);
+  const time = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (when.toDateString() === new Date().toDateString()) return time;
+  return `${when.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+const SENDER_RECONNECT_LIMIT_MS = 10 * 60 * 1000;
+
+// Connect and join. While the sender is reconnecting (its link is held, but
+// no one is attached), the server answers with a retryable error and closes
+// the socket, so each retry opens a fresh connection and re-sends the join.
+async function connectAndJoin(
+  sessionId: string,
+  onReconnecting: () => void,
+): Promise<{ client: SignalClient; welcome: Envelope }> {
+  const deadline = Date.now() + SENDER_RECONNECT_LIMIT_MS;
+  for (;;) {
+    const client = await SignalClient.connect(getWsUrl());
+    try {
+      client.send("join", { version: PROTOCOL_VERSION, sessionId, clientType: "browser" });
+      return { client, welcome: await waitForWithErrors(client, "welcome") };
+    } catch (err) {
+      client.close();
+      if (!(err instanceof SignalError) || err.code !== "sender_reconnecting") throw err;
+      if (Date.now() >= deadline) throw new Error("The sender did not reconnect in time.");
+      onReconnecting();
+      const wait = Math.min(15_000, Math.max(1_000, err.retryAfterMs || 2_000));
+      await new Promise(resolve => setTimeout(resolve, wait));
+    }
+  }
 }
 
 // Determine WebSocket URL from page location.
@@ -571,6 +610,10 @@ async function initSend(): Promise<void> {
 
     let sigClient: SignalClient | null = null;
     let pc: RTCPeerConnection | null = null;
+    let sender: ResumableSender | null = null;
+    let paired = false;
+    // Tab close before pairing ends the link instead of leaving it open.
+    const onPageHide = () => { sender?.closeLink("cancel"); };
 
     try {
       if (!isSingleFile) {
@@ -582,14 +625,14 @@ async function initSend(): Promise<void> {
       log("generating encryption seed");
       const { encoded: seedEncoded, raw: seedRaw } = generateTransferSeed(legacyCrypto.checked);
 
-      // Step 2: Connect to signaling server.
+      // Steps 2-3: Connect to the signaling server and register the session.
       setStepStatus($(".step-connect"), "active");
-      sigClient = await SignalClient.connect(getWsUrl());
+      const opened = await ResumableSender.open(getWsUrl(), { version: PROTOCOL_VERSION, clientType: "browser" });
+      sender = opened.sender;
+      const welcome = opened.welcome;
+      sigClient = sender.client;
+      window.addEventListener("pagehide", onPageHide);
       setStepStatus($(".step-connect"), "done");
-
-      // Step 3: Register session.
-      sigClient.send("hello", { version: PROTOCOL_VERSION, clientType: "browser" });
-      const welcome = await waitForWithErrors(sigClient, "welcome");
       const sessionId = welcome.payload.sessionId;
       const serverIceServers: ICEServerConfig[] | undefined =
         welcome.payload.iceServers;
@@ -607,7 +650,7 @@ async function initSend(): Promise<void> {
         const metaJSON = new TextEncoder().encode(JSON.stringify(fileInfoMeta));
         const encBlob = await encryptFileInfo(seedRaw, metaJSON);
         const b64 = bytesToBase64(encBlob);
-        sigClient.send("file-info", { data: b64 });
+        sender.setFileInfo({ data: b64 });
       } catch {}
 
       // Show share links.
@@ -620,6 +663,12 @@ async function initSend(): Promise<void> {
       shareCli.textContent = `sp2p receive -server ${origin} ${code}`;
       shareAgent.textContent = `AI Agent: Please receive file session ${code} using ${origin}/llm`;
       show(shareDisplay);
+      if (sender.linkExpiresAt > 0) {
+        const expiry = document.createElement("p");
+        expiry.className = "share-expiry";
+        expiry.textContent = `Link works until ${formatLinkExpiry(sender.linkExpiresAt)}`;
+        shareDisplay.appendChild(expiry);
+      }
 
       // Wire up QR button.
       const shareUrlText = `${origin}/r#${code}`;
@@ -631,10 +680,17 @@ async function initSend(): Promise<void> {
       // Step 4: Wait for receiver.
       setStepStatus($(".step-wait"), "active");
       statusText.textContent = "Waiting for receiver... Keep this tab open.";
-      // The server keeps a live sender's session for up to an hour, so wait
-      // that long. A closed socket rejects sooner; the backstop covers a
-      // socket that died without a close event reaching the browser.
-      await sigClient.waitFor("peer-joined", 61 * 60 * 1000);
+      // A resumable link survives socket drops until it expires; against a
+      // server without resume, a dropped socket ends the wait as before.
+      const waiting = "Waiting for receiver... Keep this tab open.";
+      const peer = await sender.waitForPeer(state => {
+        statusText.textContent = state === "reconnecting"
+          ? "Reconnecting to the server… the link still works."
+          : waiting;
+      });
+      sigClient = peer.client;
+      paired = true;
+      window.removeEventListener("pagehide", onPageHide);
       // Joining claims the one-use session; the code cannot admit another peer.
       shareDisplay.remove();
       statusText.textContent = "Exchanging encryption keys...";
@@ -712,6 +768,7 @@ async function initSend(): Promise<void> {
 
       // Close signaling — no longer needed after P2P + key confirmation.
       log("closing signaling connection (P2P established)");
+      sender.closeLink("done");
       sigClient.close();
 
       // Start heartbeat for peer liveness detection over P2P.
@@ -774,7 +831,10 @@ async function initSend(): Promise<void> {
       statusText.textContent = "";
       showError(stepsContainer, (err as Error).message);
     } finally {
+      window.removeEventListener("pagehide", onPageHide);
+      if (!paired) sender?.closeLink("cancel");
       pc?.close();
+      sender?.dispose();
       sigClient?.close();
     }
   }
@@ -907,13 +967,16 @@ async function initReceive(): Promise<void> {
     });
     confirmContainer.remove();
     show(stepsContainer);
-    sigClient = await SignalClient.connect(getWsUrl());
-    setStepStatus($(".step-connect"), "done");
 
     // Join session and wait for welcome (or error).
+    const joined = await connectAndJoin(sessionId, () => {
+      statusText.textContent = "The sender is reconnecting… waiting.";
+    });
+    sigClient = joined.client;
+    statusText.textContent = "";
+    setStepStatus($(".step-connect"), "done");
     setStepStatus($(".step-join"), "active");
-    sigClient.send("join", { version: PROTOCOL_VERSION, sessionId, clientType: "browser" });
-    const welcomeEnv = await waitForWithErrors(sigClient, "welcome");
+    const welcomeEnv = joined.welcome;
     const receiverIceServers: ICEServerConfig[] | undefined = welcomeEnv.payload?.iceServers;
     const receiverTurnAvailable: boolean = !!welcomeEnv.payload?.turnAvailable;
     log(`joined session: ${receiverIceServers?.length ?? 0} ICE servers, TURN available: ${receiverTurnAvailable}`);

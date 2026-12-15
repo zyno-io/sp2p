@@ -918,6 +918,7 @@ details > * + * { margin-top: 0.6rem; }
 
 .share-display { animation: fade-up 0.6s var(--ease-out); }
 .share-display > * + * { margin-top: 0.6rem; }
+.share-expiry { color: var(--ink-3); font-size: 0.85rem; }
 .share-display > .share-label:not(:first-child),
 .share-display > .cmd-head { margin-top: 1.4rem; }
 
