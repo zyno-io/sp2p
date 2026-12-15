@@ -177,7 +177,10 @@ to port 8080. Native low-port TLS/ACME requires explicit runtime low-port
 permissions and routing, not a return to root. Validate renewal in staging.
 .PP
 Signaling sockets have a ten-second first-message deadline, bounded global
-and per-IP admission, and per-socket traffic limits. Public TURN deployments
+and per-IP admission, and per-socket traffic limits. The server pings each
+socket every 30 seconds; a pong keeps its session alive, so a sender can wait
+for its receiver until the one-hour session limit. A session ends when either
+peer disconnects or after five minutes without a live connection. Public TURN deployments
 must configure and test the example coturn policy plus an egress firewall.
 .SH SEE ALSO
 .BR sp2p (1)

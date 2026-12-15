@@ -109,6 +109,7 @@ export class SignalClient {
 
   // Wait for a specific message type. Returns the envelope.
   // Cleans up its handler on both resolve and timeout.
+  // A timeoutMs of 0 or less waits until the message or the socket closes.
   waitFor(type: string, timeoutMs = 30000): Promise<Envelope> {
     // If already closed, reject immediately.
     if (this._closed) {
@@ -129,10 +130,12 @@ export class SignalClient {
         cleanup();
         reject(new Error(`Connection closed while waiting for ${type}`));
       };
-      const timer = setTimeout(() => {
-        cleanup();
-        reject(new Error(`Timeout waiting for ${type}`));
-      }, timeoutMs);
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+            cleanup();
+            reject(new Error(`Timeout waiting for ${type}`));
+          }, timeoutMs)
+        : undefined;
       this.on(type, handler);
       this.on("_closed", closeHandler);
       this.on("_error", closeHandler);

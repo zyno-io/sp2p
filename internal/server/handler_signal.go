@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -35,7 +36,12 @@ type SignalHandler struct {
 	turnWindow     time.Time
 	turnIssued     int
 	turnByIP       map[string]int
+	pingInterval   time.Duration // WebSocket keepalive interval (0 = defaultPingInterval)
 }
+
+// defaultPingInterval keeps proxied sockets well inside Cloudflare's ~100 s
+// idle limit and bounds how long a dead peer goes unnoticed.
+const defaultPingInterval = 30 * time.Second
 
 // NewSignalHandler creates a new signaling WebSocket handler.
 func NewSignalHandler(sessions *SessionManager, serverVersion string, baseURL string, stunServers []signal.ICEServer, staticTURN []signal.ICEServer, turnGen *TURNCredentialGenerator, releases *ReleaseResolver, originPatterns []string, trustProxy bool, stats *StatsTracker) *SignalHandler {
@@ -91,10 +97,22 @@ func (h *SignalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *SignalHandler) handleConnection(ctx context.Context, conn *websocket.Conn, ip string) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
-	// Start ping/pong keepalive to detect dead connections.
+	// Start ping/pong keepalive to detect dead connections. Each pong also
+	// marks the bound session live, so a sender waiting quietly for its
+	// receiver is not reaped as idle while its socket is healthy.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go keepAlive(ctx, conn, 30*time.Second)
+	var sessionID atomic.Pointer[string]
+	bindSession := func(id string) { sessionID.Store(&id) }
+	interval := h.pingInterval
+	if interval <= 0 {
+		interval = defaultPingInterval
+	}
+	go keepAlive(ctx, conn, interval, func() {
+		if id := sessionID.Load(); id != nil {
+			h.sessions.Touch(*id)
+		}
+	})
 
 	// Read the first message to determine if this is a sender or receiver.
 	helloCtx, helloCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -112,15 +130,15 @@ func (h *SignalHandler) handleConnection(ctx context.Context, conn *websocket.Co
 
 	switch env.Type {
 	case signal.TypeHello:
-		h.handleSender(ctx, conn, &env, ip)
+		h.handleSender(ctx, conn, &env, ip, bindSession)
 	case signal.TypeJoin:
-		h.handleReceiver(ctx, conn, &env)
+		h.handleReceiver(ctx, conn, &env, bindSession)
 	default:
 		sendError(ctx, conn, signal.ErrCodeInvalidMessage, "expected hello or join")
 	}
 }
 
-func (h *SignalHandler) handleSender(ctx context.Context, conn *websocket.Conn, env *signal.Envelope, ip string) {
+func (h *SignalHandler) handleSender(ctx context.Context, conn *websocket.Conn, env *signal.Envelope, ip string, bindSession func(string)) {
 	var hello signal.Hello
 	if err := env.ParsePayload(&hello); err != nil {
 		sendError(ctx, conn, signal.ErrCodeInvalidMessage, "invalid hello payload")
@@ -142,6 +160,7 @@ func (h *SignalHandler) handleSender(ctx context.Context, conn *websocket.Conn, 
 		}
 		return
 	}
+	bindSession(session.ID)
 	slog.Info("peer connected", "session", session.ID, "role", "sender", "clientType", hello.ClientType)
 	h.stats.RecordAttempt()
 
@@ -158,7 +177,7 @@ func (h *SignalHandler) handleSender(ctx context.Context, conn *websocket.Conn, 
 	h.relayLoop(ctx, session, conn, true)
 }
 
-func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn, env *signal.Envelope) {
+func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn, env *signal.Envelope, bindSession func(string)) {
 	var join signal.Join
 	if err := env.ParsePayload(&join); err != nil {
 		sendError(ctx, conn, signal.ErrCodeInvalidMessage, "invalid join payload")
@@ -187,6 +206,7 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 		sendError(ctx, conn, signal.ErrCodeVersionMismatch, "protocol version mismatch with sender")
 		return
 	}
+	bindSession(session.ID)
 	slog.Info("peer connected", "session", session.ID, "role", "receiver", "clientType", join.ClientType)
 
 	// Send welcome with STUN servers, TURN availability, and sender's client type.
@@ -395,8 +415,9 @@ func role(isSender bool) string {
 }
 
 // keepAlive sends periodic WebSocket pings. If a pong is not received
-// within the interval, the connection's context is cancelled.
-func keepAlive(ctx context.Context, conn *websocket.Conn, interval time.Duration) {
+// within the interval, the connection is closed. onPong runs after each
+// pong (Ping returns nil only once the pong arrives).
+func keepAlive(ctx context.Context, conn *websocket.Conn, interval time.Duration, onPong func()) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -410,6 +431,9 @@ func keepAlive(ctx context.Context, conn *websocket.Conn, interval time.Duration
 			if err != nil {
 				conn.CloseNow()
 				return
+			}
+			if onPong != nil {
+				onPong()
 			}
 		}
 	}
