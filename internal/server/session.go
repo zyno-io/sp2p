@@ -85,6 +85,7 @@ type Session struct {
 	Nonce             [8]byte
 	ExpiresAt         time.Time // link expiry (resumable only)
 	DetachedAt        time.Time // zero while a sender socket is attached
+	resumePending     bool      // resumed, but the sender has not been sent its Welcome yet
 	resumeWindowStart time.Time
 	resumeCount       int
 }
@@ -260,7 +261,7 @@ func (sm *SessionManager) Join(id string, receiver *websocket.Conn, version ...i
 	if !ok {
 		return nil, ErrSessionNotFound
 	}
-	if !s.DetachedAt.IsZero() {
+	if !s.DetachedAt.IsZero() || s.resumePending {
 		return nil, ErrSenderReconnecting
 	}
 	if len(version) != 0 && version[0] != s.SenderVersion {
@@ -407,6 +408,7 @@ func (sm *SessionManager) Detach(id string, conn *websocket.Conn) DetachResult {
 	if s.Resumable && s.Receiver() == nil && now.Before(s.ExpiresAt) {
 		s.setSender(nil)
 		s.DetachedAt = now
+		s.resumePending = false
 		return DetachKept
 	}
 	delete(sm.sessions, id)
@@ -443,6 +445,7 @@ func (sm *SessionManager) Resume(id string, nonce [8]byte, exp time.Time, conn *
 			Resumable:        true,
 			Nonce:            nonce,
 			ExpiresAt:        exp,
+			resumePending:    true,
 		}
 		s.setSender(conn)
 		sm.sessions[id] = s
@@ -474,6 +477,7 @@ func (sm *SessionManager) Resume(id string, nonce [8]byte, exp time.Time, conn *
 	old := s.Sender()
 	s.setSender(conn)
 	s.DetachedAt = time.Time{}
+	s.resumePending = true
 	s.LastSeen = now
 	s.SenderClientType = info.ClientType
 	s.SenderVersion = info.Version
@@ -505,6 +509,17 @@ func (sm *SessionManager) CloseLink(id string, conn *websocket.Conn) bool {
 		recv.Close(websocket.StatusGoingAway, "session ended")
 	}
 	return true
+}
+
+// FinishResume makes a resumed session joinable once its sender has been
+// sent the resume Welcome. Until then receivers get ErrSenderReconnecting,
+// so a peer-joined can never reach the sender ahead of its Welcome.
+func (sm *SessionManager) FinishResume(s *Session, conn *websocket.Conn) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if s.Sender() == conn {
+		s.resumePending = false
+	}
 }
 
 // addTombstone records a closed link. At the cap it first drops expired

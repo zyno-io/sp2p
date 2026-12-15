@@ -81,6 +81,10 @@ type Welcome struct {
 	ResumeToken string `json:"resumeToken,omitempty"`
 	// LinkExpiresAt is when the resumable link expires (unix seconds). Additive.
 	LinkExpiresAt int64 `json:"linkExpiresAt,omitempty"`
+	// ServerTime is the server's clock (unix seconds) when it sent this
+	// Welcome, alongside LinkExpiresAt. Clients measure link expiry against
+	// it rather than their own clock, which may be skewed. Additive.
+	ServerTime int64 `json:"serverTime,omitempty"`
 	// Resumed is true when this welcome answers a Resume. Additive.
 	Resumed bool `json:"resumed,omitempty"`
 	// PeerResumable is set in the receiver's welcome when the sender can

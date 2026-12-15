@@ -97,7 +97,7 @@ func TestResumeFlow_DetachResumeRelay(t *testing.T) {
 
 	r0 := wsConnect(t, wsURL)
 	wsSend(t, r0, signal.TypeJoin, signal.Join{Version: signal.ProtocolVersion, SessionID: w.SessionID})
-	if e := readError(t, r0); e.Code != signal.ErrCodeSenderReconnecting || e.RetryAfterMs != 2000 {
+	if e := readError(t, r0); e.Code != signal.ErrCodeSenderReconnecting || e.RetryAfterMs != 4000 {
 		t.Fatalf("got %+v", e)
 	}
 

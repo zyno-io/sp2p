@@ -528,3 +528,35 @@ func TestCloseAll_KeepsSessions(t *testing.T) {
 func context5s() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 5*time.Second)
 }
+
+// A resumed session must not be joinable until its sender has been sent the
+// resume Welcome; otherwise peer-joined could reach the sender first.
+func TestResume_JoinableOnlyAfterFinishResume(t *testing.T) {
+	for _, absent := range []bool{false, true} {
+		sm, _ := newClockedManager(t, 0, 0)
+		c := idleConn(t)
+		s, _ := sm.Create(c, "1.1.1.1", resumeHello)
+		id, nonce, exp := s.ID, s.Nonce, s.ExpiresAt
+		if absent {
+			sm.RemoveSession(s)
+		} else {
+			sm.Detach(id, c)
+		}
+		c2 := idleConn(t)
+		got, _, err := sm.Resume(id, nonce, exp, c2, "1.1.1.1", signal.Resume{Version: signal.ProtocolVersion})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sm.Join(id, idleConn(t), signal.ProtocolVersion); !errors.Is(err, ErrSenderReconnecting) {
+			t.Fatalf("absent=%v: join before Welcome: %v", absent, err)
+		}
+		sm.FinishResume(got, idleConn(t)) // a stale socket must not finish it
+		if _, err := sm.Join(id, idleConn(t), signal.ProtocolVersion); !errors.Is(err, ErrSenderReconnecting) {
+			t.Fatalf("absent=%v: stale FinishResume made it joinable: %v", absent, err)
+		}
+		sm.FinishResume(got, c2)
+		if _, err := sm.Join(id, idleConn(t), signal.ProtocolVersion); err != nil {
+			t.Fatalf("absent=%v: join after Welcome: %v", absent, err)
+		}
+	}
+}

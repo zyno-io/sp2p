@@ -201,6 +201,7 @@ func (h *SignalHandler) handleSender(ctx context.Context, conn *websocket.Conn, 
 	if session.Resumable {
 		welcome.ResumeToken = h.resume.mint(session.ID, session.Nonce, session.ExpiresAt)
 		welcome.LinkExpiresAt = session.ExpiresAt.Unix()
+		welcome.ServerTime = h.sessions.now().Unix()
 	}
 	sendMessage(ctx, conn, signal.TypeWelcome, welcome)
 
@@ -273,8 +274,10 @@ func (h *SignalHandler) handleResume(ctx context.Context, conn *websocket.Conn, 
 		Features:      h.features(),
 		ResumeToken:   h.resume.mint(session.ID, nonce, exp),
 		LinkExpiresAt: exp.Unix(),
+		ServerTime:    h.sessions.now().Unix(),
 		Resumed:       true,
 	})
+	h.sessions.FinishResume(session, conn)
 
 	h.relayLoop(ctx, session, conn, true)
 }
@@ -297,7 +300,7 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 		} else if errors.Is(err, ErrSessionFull) {
 			sendError(ctx, conn, signal.ErrCodeSessionFull, "someone has already connected to this session")
 		} else if errors.Is(err, ErrSenderReconnecting) {
-			sendErrorRetry(ctx, conn, signal.ErrCodeSenderReconnecting, "the sender is reconnecting; try again shortly", 2000)
+			sendErrorRetry(ctx, conn, signal.ErrCodeSenderReconnecting, "the sender is reconnecting; try again shortly", 4000)
 		} else {
 			// Just after a restart, resuming senders have not come back yet.
 			retry := 0
