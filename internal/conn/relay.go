@@ -166,10 +166,16 @@ func (w *RelayWatch) Close() {
 
 func (w *RelayWatch) run() {
 	defer close(w.doneCh)
+	peerLeft := w.client.PeerLeftCh()
 	for {
 		select {
 		case env := <-w.ch:
 			w.handle(env)
+		case <-peerLeft:
+			// Seen by the read loop even if the envelope was queued before
+			// this watch subscribed.
+			w.setLeft()
+			peerLeft = nil // closed channel: stop selecting on it
 		case <-w.client.Done():
 			// Drain any messages already buffered ahead of the disconnect
 			// (e.g. a decline delivered just before the connection closed)
@@ -286,6 +292,9 @@ func (w *RelayWatch) setGranted() {
 func (w *RelayWatch) signalAbort() {
 	w.abortOnce.Do(func() { close(w.abortCh) })
 }
+
+// Left returns a channel closed once the peer has disconnected.
+func (w *RelayWatch) Left() <-chan struct{} { return w.leftCh }
 
 // PeerLeft reports whether the peer has disconnected.
 func (w *RelayWatch) PeerLeft() bool {

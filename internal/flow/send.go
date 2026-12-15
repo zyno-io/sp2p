@@ -115,6 +115,11 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	welcome = link.Welcome()
 	iceServers = welcome.ICEServers
 	turnAvailable = welcome.TURNAvailable
+	// Watch relay-retry, relay-denied and peer-left from here on, so a
+	// peer-left between key exchange and P2P setup is never left unread (the
+	// server keeps a resumable sender's socket open after the receiver goes).
+	relayWatch := conn.WatchRelay(sigClient)
+	defer relayWatch.Close()
 	peerClientType = pj.ClientType
 	h.OnVerbose(fmt.Sprintf("peer joined (clientType=%s)", peerClientType))
 	h.OnPhaseChanged(PhasePeerJoined)
@@ -146,6 +151,9 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 				}
 				return signalingError(e)
 			}
+		case <-relayWatch.Left():
+			h.OnError("Receiver disconnected")
+			return fmt.Errorf("peer disconnected")
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -186,13 +194,9 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	}
 	onLog := func(msg string) { h.OnVerbose(msg) }
 
-	// Watch relay-retry, relay-denied, and peer-left before conn.Establish
-	// so these signals aren't consumed by processSignaling, and so attempt 1
-	// is cancelled the instant the peer reaches its own relay step — both
-	// sides then reach the relay retry/prompt step around the same time.
-	relayWatch := conn.WatchRelay(sigClient)
-	defer relayWatch.Close()
-
+	// relayWatch (created after the peer joined) keeps these signals out of
+	// processSignaling, and cancels attempt 1 the instant the peer reaches
+	// its own relay step or leaves.
 	connCfg := conn.ConnectConfig{
 		SignalClient:   sigClient,
 		IsSender:       true,

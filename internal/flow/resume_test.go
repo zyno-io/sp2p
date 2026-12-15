@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/zyno-io/sp2p/internal/conn"
 	"github.com/zyno-io/sp2p/internal/crypto"
+	"github.com/zyno-io/sp2p/internal/server"
 	"github.com/zyno-io/sp2p/internal/signal"
 	"github.com/zyno-io/sp2p/internal/transfer"
 )
@@ -129,5 +131,95 @@ func TestSenderRetryDelayClamp(t *testing.T) {
 		if got := senderRetryDelay(in); got != want {
 			t.Errorf("senderRetryDelay(%d) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+func TestReceiveUnknownCodeGivesUpAfterNotFoundCap(t *testing.T) {
+	old := notFoundRetryWait
+	notFoundRetryWait = 2 * time.Second
+	t.Cleanup(func() { notFoundRetryWait = old })
+
+	srv, err := server.New(server.Config{Addr: ":0", BaseURL: "http://localhost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	seed, _, err := crypto.GenerateTransferSeed(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newStateHandler()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = Receive(ctx, ReceiveConfig{
+		ServerURL: "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws",
+		Code:      crypto.FormatCode("neverreg", seed),
+	}, h)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if time.Since(start) > 20*time.Second {
+		t.Errorf("took %v, the not-found cap was not applied", time.Since(start))
+	}
+	if got := h.get(); len(got) != 1 || got[0] != SignalingWaitingForSender {
+		t.Errorf("states = %v", got)
+	}
+	select {
+	case msg := <-h.errors:
+		if !strings.Contains(msg, "session not found") {
+			t.Errorf("error = %q", msg)
+		}
+	default:
+		t.Error("no OnError")
+	}
+}
+
+// A receiver that leaves right after its key exchange must end setup
+// promptly: the peer-left cannot sit unread while P2P setup runs to timeout.
+func TestSendPeerLeftAfterKeyExchangeEndsSetup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		ctx := r.Context()
+		write := func(typ string, payload any) {
+			env, _ := signal.NewEnvelope(typ, payload)
+			data, _ := json.Marshal(env)
+			c.Write(ctx, websocket.MessageText, data)
+		}
+		c.Read(ctx) // hello
+		write(signal.TypeWelcome, signal.Welcome{SessionID: "abc", TURNAvailable: true})
+		kp, _ := crypto.GenerateTransferKeyPair()
+		write(signal.TypePeerJoined, signal.PeerJoined{ClientType: signal.ClientTypeCLI})
+		write(signal.TypeCrypto, signal.CryptoExchange{PublicKey: kp.Public})
+		write(signal.TypePeerLeft, signal.PeerLeft{})
+		for { // keep the socket open, like a resumable sender's
+			if _, _, err := c.Read(ctx); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	h := newStateHandler()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := Send(ctx, SendConfig{
+		ServerURL:    "ws" + strings.TrimPrefix(srv.URL, "http"),
+		Meta:         &transfer.Metadata{Name: "x"},
+		LegacyCrypto: true,
+		Transport:    conn.TransportTCP,
+	}, h)
+	if err == nil || !strings.Contains(err.Error(), "peer disconnected") {
+		t.Fatalf("err = %v, want peer disconnected", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("took %v: peer-left was not observed", time.Since(start))
 	}
 }

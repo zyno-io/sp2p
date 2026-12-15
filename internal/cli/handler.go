@@ -157,6 +157,8 @@ func signalingStateText(state string) string {
 		return "Reconnected."
 	case flow.SignalingSenderReconnecting:
 		return "The sender is reconnecting — waiting…"
+	case flow.SignalingWaitingForSender:
+		return "Looking for the sender — waiting…"
 	}
 	return ""
 }

@@ -119,7 +119,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		})
 	}
 	sendCrypto(sigClient)
-	var reconnectDeadline time.Time // set when the sender first reports reconnecting
+	var reconnectDeadline, notFoundDeadline time.Time // set on the first matching error
 
 	// Wait for sender's public key and Welcome.
 	var senderExchange signal.CryptoExchange
@@ -171,21 +171,36 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 					h.OnError("Server returned an invalid error")
 					return nil, fmt.Errorf("server error (malformed payload)")
 				}
-				// session_not_found with a retry hint means the server just
-				// restarted and the sender may still resume.
-				if e.Code == signal.ErrCodeSenderReconnecting || (e.Code == signal.ErrCodeSessionNotFound && e.RetryAfterMs > 0) {
-					// The sender's link is alive but its socket dropped; the
-					// server closed ours. Retry the join until it returns.
-					if reconnectDeadline.IsZero() {
-						reconnectDeadline = time.Now().Add(senderReconnectWait)
+				// sender_reconnecting: the sender's link is alive but its socket
+				// dropped. session_not_found with a retry hint: the server just
+				// restarted and the sender may still resume (or the code is
+				// simply stale). Retry the join either way, with separate caps.
+				retry := false
+				var deadline *time.Time
+				switch {
+				case e.Code == signal.ErrCodeSenderReconnecting:
+					deadline = &reconnectDeadline
+					if deadline.IsZero() {
+						*deadline = time.Now().Add(senderReconnectWait)
 						h.OnVerbose("sender is reconnecting; retrying join")
 						signalingState(h, SignalingSenderReconnecting)
 					}
-					if !time.Now().Before(reconnectDeadline) {
+					retry = time.Now().Before(*deadline)
+					if !retry {
 						h.OnError("The sender did not reconnect in time.")
 						return nil, signalingError(e)
 					}
-					next, err := redialSender(ctx, dial, sendCrypto, e, reconnectDeadline)
+				case e.Code == signal.ErrCodeSessionNotFound && e.RetryAfterMs > 0:
+					deadline = &notFoundDeadline
+					if deadline.IsZero() {
+						*deadline = time.Now().Add(notFoundRetryWait)
+						h.OnVerbose("session not found yet; retrying join")
+						signalingState(h, SignalingWaitingForSender)
+					}
+					retry = time.Now().Before(*deadline)
+				}
+				if retry {
+					next, err := redialSender(ctx, dial, sendCrypto, e, *deadline)
 					if err != nil {
 						if ctx.Err() == nil {
 							h.OnError("Cannot reach signaling server — check your connection")
@@ -549,6 +564,10 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 // senderReconnectWait bounds how long a receiver keeps retrying while the
 // sender is reconnecting (matches the server's default sender grace).
 const senderReconnectWait = 10 * time.Minute
+
+// notFoundRetryWait caps retries of a hinted session_not_found; a variable so
+// tests can shrink it.
+var notFoundRetryWait = 90 * time.Second
 
 // signalingState reports a signaling state change to handlers that care.
 func signalingState(h Handler, state string) {

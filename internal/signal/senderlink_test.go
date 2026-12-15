@@ -628,3 +628,39 @@ func TestSenderLink_CancelDuringReconnectSendsClose(t *testing.T) {
 		t.Fatal("no close{cancel} after cancelling during reconnect")
 	}
 }
+
+func TestSenderLink_FlappingServerBacksOff(t *testing.T) {
+	oldBase, oldMax := reconnectBase, reconnectMax
+	reconnectBase, reconnectMax = 100*time.Millisecond, 2*time.Second
+	t.Cleanup(func() { reconnectBase, reconnectMax = oldBase, oldMax })
+
+	// Every resume is accepted and then dropped after ~50 ms.
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		if n == 0 {
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+			waitClosed(c)
+			return
+		}
+		srvWrite(t, c, TypeWelcome, welcomeWith("tok", true))
+		time.Sleep(50 * time.Millisecond)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	link.Client().Close()
+	if _, _, err := link.WaitForPeer(ctx); err == nil {
+		t.Fatal("expected the wait to end with the context")
+	}
+	// Without growing backoff this would be dozens of resumes.
+	if got := srv.count.Load(); got > 20 {
+		t.Errorf("connections = %d in 4s, want backoff to space resumes out", got)
+	}
+}

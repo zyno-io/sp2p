@@ -70,9 +70,10 @@ type SenderLink struct {
 	token     string
 	expiresAt time.Time // local-clock deadline derived from server time
 	fileInfo  *FileInfo
-	welcome   *Welcome  // most recent Welcome
-	resumedAt time.Time // when the current connection was established
-	stable    bool      // previous connection stayed up long enough
+	welcome   *Welcome      // most recent Welcome
+	resumedAt time.Time     // when the current connection was established
+	stable    bool          // previous connection stayed up long enough
+	backoff   time.Duration // next unstable-reconnect backoff ceiling
 }
 
 // OpenSenderLink connects, registers a resumable session and returns the
@@ -156,7 +157,7 @@ func (l *SenderLink) applyWelcomeLocked(w *Welcome) {
 	}
 	if w.LinkExpiresAt > 0 {
 		if w.ServerTime > 0 {
-			l.expiresAt = time.Now().Add(time.Duration(w.LinkExpiresAt-w.ServerTime) * time.Second)
+			l.expiresAt = time.Now().Round(0).Add(time.Duration(w.LinkExpiresAt-w.ServerTime) * time.Second) // wall clock: the monotonic clock stops during sleep
 		} else {
 			l.expiresAt = time.Unix(w.LinkExpiresAt, 0)
 		}
@@ -276,12 +277,18 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 	// keep backing off instead of retrying immediately.
 	l.stable = l.stable || time.Since(l.resumedAt) >= stableAfter
 	stable := l.stable
+	if stable || l.backoff < reconnectBase {
+		l.backoff = reconnectBase // a healthy connection resets the backoff
+	}
+	backoff := l.backoff
 	l.mu.Unlock()
-	backoff := reconnectBase
 	var wait time.Duration // first attempt is immediate only after a stable connection
 	if !stable {
 		wait = time.Duration(rand.Int64N(int64(backoff) + 1))
 		backoff = min(backoff*2, reconnectMax)
+		l.mu.Lock()
+		l.backoff = backoff
+		l.mu.Unlock()
 	}
 	for {
 		if wait > 0 {
@@ -300,7 +307,7 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 		if expired {
 			return ErrLinkExpired
 		}
-		retryAfter, err := l.tryResume(ctx)
+		retryAfter, err := l.tryResume(ctx, true)
 		if err == nil {
 			l.mu.Lock()
 			l.stable = false
@@ -321,6 +328,9 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 			wait = retryAfter
 		}
 		backoff = min(backoff*2, reconnectMax)
+		l.mu.Lock()
+		l.backoff = backoff
+		l.mu.Unlock()
 	}
 }
 
@@ -329,7 +339,7 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 func (l *SenderLink) cancelWhileDisconnected() {
 	ctx, cancel := context.WithTimeout(context.Background(), cancelResumeTimeout)
 	defer cancel()
-	if _, err := l.tryResume(ctx); err != nil {
+	if _, err := l.tryResume(ctx, false); err != nil {
 		return
 	}
 	_ = l.Client().Send(ctx, TypeClose, Close{Reason: CloseReasonCancel})
@@ -344,7 +354,7 @@ func retryableCode(code string) bool {
 }
 
 // tryResume makes one resume attempt. On success it swaps in the new client.
-func (l *SenderLink) tryResume(ctx context.Context) (time.Duration, error) {
+func (l *SenderLink) tryResume(ctx context.Context, resendFileInfo bool) (time.Duration, error) {
 	l.mu.Lock()
 	res := Resume{
 		Version:    l.hello.Version,
@@ -389,7 +399,7 @@ func (l *SenderLink) tryResume(ctx context.Context) (time.Duration, error) {
 	fi := l.fileInfo
 	l.mu.Unlock()
 	old.Close()
-	if fi != nil {
+	if fi != nil && resendFileInfo {
 		// Best-effort: a dead socket is detected by the wait loop.
 		_ = c.Send(ctx, TypeFileInfo, *fi)
 	}

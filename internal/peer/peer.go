@@ -36,7 +36,8 @@ type Config struct {
 	OnPhase       func(string)
 	OnStatus      func(conn.MethodStatus)
 	// OnSignalingState reports "reconnecting"/"reconnected" (creator: the
-	// share link survives signaling drops) and "sender-reconnecting"
+	// share link survives signaling drops), "sender-reconnecting" and
+	// "waiting-for-sender"
 	// (joiner). Optional.
 	OnSignalingState func(string)
 	OnLog            func(string)
@@ -141,6 +142,14 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 
 	phase("connecting")
 	var client *signal.Client
+	// relayWatch is created as soon as the peer is known, so a peer-left
+	// before P2P setup is never left unread in the signaling queue.
+	var relayWatch *conn.RelayWatch
+	defer func() {
+		if relayWatch != nil {
+			relayWatch.Close()
+		}
+	}()
 	var link *signal.SenderLink
 	var welcome signal.Welcome
 	if cfg.Create {
@@ -167,6 +176,7 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 			return nil, err
 		}
 		defer func() { client.Close() }()
+		relayWatch = conn.WatchRelay(client)
 	}
 
 	phase("key_exchange")
@@ -183,8 +193,9 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 		if err != nil {
 			return nil, mapLinkError(err)
 		}
+		relayWatch = conn.WatchRelay(client)
 		welcome = *link.Welcome() // a resume may have refreshed ICE/TURN info
-		exchange, joinedType, err := waitKeyExchange(ctx, client, pj.ClientType)
+		exchange, joinedType, err := waitKeyExchange(ctx, client, relayWatch, pj.ClientType)
 		if err != nil {
 			return nil, err
 		}
@@ -207,7 +218,7 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 		if err := sendKeyExchange(ctx, client, receiver.Public, receiver.KEMPublic); err != nil {
 			return nil, err
 		}
-		exchange, _, err := waitKeyExchange(ctx, client, peerType)
+		exchange, _, err := waitKeyExchange(ctx, client, relayWatch, peerType)
 		if err != nil {
 			return nil, err
 		}
@@ -238,7 +249,7 @@ func Open(ctx context.Context, cfg Config) (*Result, error) {
 			return crypto.AuthenticateCandidate(attempt, candidate, keys, senderPub, receiverPub, cfg.Create)
 		},
 	}
-	result, err := establish(ctx, client, cfg, connCfg, welcome.TURNAvailable, logf)
+	result, err := establish(ctx, client, relayWatch, cfg, connCfg, welcome.TURNAvailable, logf)
 	if err != nil {
 		return nil, err
 	}
@@ -297,8 +308,16 @@ func mapLinkError(err error) error {
 // sender is reconnecting.
 const senderReconnectWait = 10 * time.Minute
 
+// notFoundRetryWait caps retries of a hinted session_not_found; a variable so
+// tests can shrink it.
+var notFoundRetryWait = 90 * time.Second
+
 // senderReconnectingError is the retryable join rejection.
-type senderReconnectingError struct{ retryAfterMs int }
+type senderReconnectingError struct {
+	retryAfterMs int
+	notFound     bool // hinted session_not_found rather than sender_reconnecting
+	message      string
+}
 
 func (e *senderReconnectingError) Error() string {
 	return "signaling server error: the sender is reconnecting; try again shortly"
@@ -307,10 +326,15 @@ func (e *senderReconnectingError) Error() string {
 // joinSession connects, joins and waits for the Welcome, retrying while the
 // sender's link is reconnecting.
 func joinSession(ctx context.Context, cfg Config, sessionID string, logf func(string, ...any)) (*signal.Client, signal.Welcome, error) {
-	var deadline time.Time
+	var reconnectDeadline, notFoundDeadline time.Time
 	for {
 		client, err := signal.Connect(ctx, cfg.ServerURL)
 		if err != nil {
+			// Dial failures are retried while any retry window is open.
+			deadline := reconnectDeadline
+			if notFoundDeadline.After(deadline) {
+				deadline = notFoundDeadline
+			}
 			if !deadline.IsZero() && ctx.Err() == nil && time.Now().Before(deadline) {
 				if err := sleepCtx(ctx, 2*time.Second); err != nil {
 					return nil, signal.Welcome{}, err
@@ -335,8 +359,16 @@ func joinSession(ctx context.Context, cfg Config, sessionID string, logf func(st
 		if !errors.As(err, &rec) {
 			return nil, signal.Welcome{}, err
 		}
-		if deadline.IsZero() {
-			deadline = time.Now().Add(senderReconnectWait)
+		if rec.notFound {
+			if notFoundDeadline.IsZero() {
+				notFoundDeadline = time.Now().Add(notFoundRetryWait)
+				logf("session not found yet; retrying join")
+				if cfg.OnSignalingState != nil {
+					cfg.OnSignalingState("waiting-for-sender")
+				}
+			}
+		} else if reconnectDeadline.IsZero() {
+			reconnectDeadline = time.Now().Add(senderReconnectWait)
 			logf("sender is reconnecting; retrying join")
 			if cfg.OnSignalingState != nil {
 				cfg.OnSignalingState("sender-reconnecting")
@@ -346,7 +378,14 @@ func joinSession(ctx context.Context, cfg Config, sessionID string, logf func(st
 		if rec.retryAfterMs > 0 {
 			delay = min(max(time.Duration(rec.retryAfterMs)*time.Millisecond, time.Second), 15*time.Second)
 		}
+		deadline := reconnectDeadline
+		if rec.notFound {
+			deadline = notFoundDeadline
+		}
 		if !time.Now().Add(delay).Before(deadline) {
+			if rec.notFound {
+				return nil, signal.Welcome{}, fmt.Errorf("signaling server error: %s", rec.message)
+			}
 			return nil, signal.Welcome{}, fmt.Errorf("the sender did not reconnect in time")
 		}
 		if err := sleepCtx(ctx, delay); err != nil {
@@ -374,8 +413,13 @@ func waitWelcome(ctx context.Context, client *signal.Client) (signal.Welcome, er
 		}
 		if env.Type == signal.TypeError {
 			var e signal.Error
-			if env.ParsePayload(&e) == nil && (e.Code == signal.ErrCodeSenderReconnecting || (e.Code == signal.ErrCodeSessionNotFound && e.RetryAfterMs > 0)) {
-				return signal.Welcome{}, &senderReconnectingError{retryAfterMs: e.RetryAfterMs}
+			if env.ParsePayload(&e) == nil {
+				if e.Code == signal.ErrCodeSenderReconnecting {
+					return signal.Welcome{}, &senderReconnectingError{retryAfterMs: e.RetryAfterMs}
+				}
+				if e.Code == signal.ErrCodeSessionNotFound && e.RetryAfterMs > 0 {
+					return signal.Welcome{}, &senderReconnectingError{retryAfterMs: e.RetryAfterMs, notFound: true, message: e.Message}
+				}
 			}
 			return signal.Welcome{}, signalError(env)
 		}
@@ -399,7 +443,7 @@ func sendKeyExchange(ctx context.Context, client *signal.Client, public, kem []b
 	return nil
 }
 
-func waitKeyExchange(ctx context.Context, client *signal.Client, peerType string) (signal.CryptoExchange, string, error) {
+func waitKeyExchange(ctx context.Context, client *signal.Client, watch *conn.RelayWatch, peerType string) (signal.CryptoExchange, string, error) {
 	for {
 		select {
 		case env := <-client.Incoming:
@@ -427,14 +471,15 @@ func waitKeyExchange(ctx context.Context, client *signal.Client, peerType string
 			case signal.TypeError:
 				return signal.CryptoExchange{}, "", signalError(env)
 			}
+		case <-watch.Left():
+			return signal.CryptoExchange{}, "", fmt.Errorf("peer disconnected")
 		case <-ctx.Done():
 			return signal.CryptoExchange{}, "", ctx.Err()
 		}
 	}
 }
 
-func establish(ctx context.Context, client *signal.Client, cfg Config, connCfg conn.ConnectConfig, turnAvailable bool, logf func(string, ...any)) (*conn.EstablishResult, error) {
-	relayWatch := conn.WatchRelay(client)
+func establish(ctx context.Context, client *signal.Client, relayWatch *conn.RelayWatch, cfg Config, connCfg conn.ConnectConfig, turnAvailable bool, logf func(string, ...any)) (*conn.EstablishResult, error) {
 	defer relayWatch.Close()
 
 	attemptCtx := relayWatch.AttemptContext(ctx)

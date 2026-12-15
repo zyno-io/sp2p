@@ -32,7 +32,17 @@ type Client struct {
 	// lastPing is the unix-nano time of the last server WebSocket ping (or
 	// the connect time, before the first ping arrives).
 	lastPing atomic.Int64
+
+	// peerLeft is closed by the read loop the moment a peer-left arrives,
+	// whatever else consumes the envelope, so a late watcher still learns of it.
+	peerLeft     chan struct{}
+	peerLeftOnce sync.Once
 }
+
+// PeerLeftCh returns a channel closed once a peer-left message has been read
+// from the server. Unlike Incoming it is never consumed, so it can be
+// observed after the message was already queued or delivered elsewhere.
+func (c *Client) PeerLeftCh() <-chan struct{} { return c.peerLeft }
 
 // LastPing returns when the server last pinged this connection, or when the
 // connection was established if no ping has arrived yet.
@@ -65,6 +75,7 @@ func Connect(ctx context.Context, serverURL string) (*Client, error) {
 	c.cancel = cancel
 	c.Incoming = make(chan *Envelope, 32)
 	c.done = make(chan struct{})
+	c.peerLeft = make(chan struct{})
 	c.subs = make(map[string][]chan *Envelope)
 	go c.readLoop(readCtx)
 	return c, nil
@@ -81,6 +92,10 @@ func (c *Client) readLoop(ctx context.Context) {
 		var env Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
 			continue
+		}
+
+		if env.Type == TypePeerLeft {
+			c.peerLeftOnce.Do(func() { close(c.peerLeft) })
 		}
 
 		// Deliver to type-specific subscribers first.

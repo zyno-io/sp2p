@@ -606,7 +606,10 @@ events with
 and then
 .B reconnected
 (the share link keeps working); a receiver whose sender is reconnecting sees
-.BR sender\-reconnecting .
+.BR sender\-reconnecting
+(or
+.B waiting\-for\-sender
+while the server does not know the link yet)
 .B message
 holds the same text the terminal shows.
 .PP

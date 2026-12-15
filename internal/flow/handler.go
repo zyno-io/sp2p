@@ -69,7 +69,8 @@ type RelayPromptHandler interface {
 // SignalingStateHandler is implemented by handlers that report changes in the
 // signaling connection while waiting for a peer. States are "reconnecting" and
 // "reconnected" (sender; the share link keeps working), and
-// "sender-reconnecting" (receiver; the sender dropped and may come back).
+// "sender-reconnecting" (receiver; the sender dropped and may come back) and
+// "waiting-for-sender" (receiver; the server does not know the link yet).
 type SignalingStateHandler interface {
 	OnSignalingState(state string)
 }
@@ -79,6 +80,7 @@ const (
 	SignalingReconnecting       = "reconnecting"
 	SignalingReconnected        = "reconnected"
 	SignalingSenderReconnecting = "sender-reconnecting"
+	SignalingWaitingForSender   = "waiting-for-sender"
 )
 
 // ParallelLaneReporter is implemented by handlers that want per-lane WebRTC
