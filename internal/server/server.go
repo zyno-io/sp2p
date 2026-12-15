@@ -14,7 +14,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/zyno-io/sp2p/internal/signal"
+)
+
+const (
+	// turnMaxTTL bounds ephemeral TURN credential lifetimes.
+	turnMaxTTL = time.Hour
+	// maxLinkTTL bounds how long a resumable link may live.
+	maxLinkTTL = 7 * 24 * time.Hour
+	// maxSenderGrace bounds how long a waiting session survives without its sender.
+	maxSenderGrace = time.Hour
 )
 
 // Config holds server configuration.
@@ -36,28 +46,38 @@ type Config struct {
 	TLSKey           string                   // path to TLS private key file (optional)
 	ACME             bool                     // enable ACME auto-certificates (domain derived from BaseURL)
 	ACMEEmail        string                   // contact email for ACME (optional)
-	ConfigDir        string                   // directory for persistent data like ACME certs (optional)
+	ConfigDir        string                   // directory for persistent data like ACME certs and resume.key (optional)
+	LinkTTL          time.Duration            // resumable link lifetime (0 = 24h, max 7d)
+	SenderGrace      time.Duration            // how long a waiting session survives without its sender (0 = 10m, max 1h)
 }
 
 // Server is the SP2P signaling server.
 type Server struct {
-	config       Config
-	sessions     *SessionManager
-	limiter      *RateLimiter
-	stats        *StatsTracker
-	releases     *ReleaseResolver
-	http         *http.Server
-	certReloader *CertReloader
-	acme         *ACMEManager
+	config          Config
+	sessions        *SessionManager
+	limiter         *RateLimiter
+	fileInfoLimiter *RateLimiter
+	stats           *StatsTracker
+	releases        *ReleaseResolver
+	http            *http.Server
+	certReloader    *CertReloader
+	acme            *ACMEManager
+	signalHandler   *SignalHandler
 }
 
 // New creates a new signaling server.
 func New(cfg Config) (*Server, error) {
-	if cfg.TURNGen != nil && (cfg.TURNGen.TTL <= 0 || cfg.TURNGen.TTL > sessionMaxAge) {
+	if cfg.TURNGen != nil && (cfg.TURNGen.TTL <= 0 || cfg.TURNGen.TTL > turnMaxTTL) {
 		return nil, fmt.Errorf("TURN credential TTL must be positive and no greater than one hour")
 	}
 	if len(cfg.StaticTURN) != 0 {
 		slog.Warn("static TURN credentials are reusable; public relays require external allocation, bandwidth and destination limits")
+	}
+	if cfg.LinkTTL < 0 || cfg.LinkTTL > maxLinkTTL {
+		return nil, fmt.Errorf("link TTL must be positive and no greater than 7 days")
+	}
+	if cfg.SenderGrace < 0 || cfg.SenderGrace > maxSenderGrace {
+		return nil, fmt.Errorf("sender grace must be positive and no greater than one hour")
 	}
 	var proxies []netip.Prefix
 	for _, value := range cfg.TrustedProxies {
@@ -79,7 +99,12 @@ func New(cfg Config) (*Server, error) {
 	if cfg.TrustProxy && len(proxies) == 0 {
 		return nil, fmt.Errorf("trust-proxy requires explicit trusted-proxies IPs/CIDRs")
 	}
+	resumeKey, err := loadResumeKeys(cfg.ConfigDir)
+	if err != nil {
+		return nil, err
+	}
 	sessions := NewSessionManager(cfg.MaxSessions, cfg.MaxSessionsPerIP)
+	sessions.SetResumePolicy(cfg.LinkTTL, cfg.SenderGrace)
 
 	// Build the WebSocket URL from BaseURL.
 	wsURL := cfg.BaseURL
@@ -115,6 +140,7 @@ func New(cfg Config) (*Server, error) {
 	stats := NewStatsTracker(cfg.ConfigDir)
 	signalHandler := NewSignalHandler(sessions, cfg.Version, cfg.BaseURL, cfg.STUNServers, cfg.StaticTURN, cfg.TURNGen, resolver, originPatterns, cfg.TrustProxy, stats)
 	signalHandler.trustedProxies = proxies
+	signalHandler.resume = resumeKey
 	fileInfoHandler := NewFileInfoHandler(sessions)
 
 	bootstrapHandler, err := NewBootstrapHandler(cfg.BaseURL, wsURL, resolver)
@@ -139,7 +165,10 @@ func New(cfg Config) (*Server, error) {
 	mux.Handle("/ws", wsLimiter.Middleware(signalHandler))
 
 	// File-info API (encrypted metadata for receiver preview).
-	mux.Handle("/api/file-info/", fileInfoHandler)
+	fileInfoLimiter := NewRateLimiter(120, time.Minute)
+	fileInfoLimiter.TrustProxy = cfg.TrustProxy
+	fileInfoLimiter.TrustedProxies = proxies
+	mux.Handle("/api/file-info/", fileInfoLimiter.Middleware(fileInfoHandler))
 
 	// Health check.
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -209,11 +238,13 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	s := &Server{
-		config:   cfg,
-		sessions: sessions,
-		limiter:  wsLimiter,
-		stats:    stats,
-		releases: resolver,
+		config:          cfg,
+		sessions:        sessions,
+		signalHandler:   signalHandler,
+		limiter:         wsLimiter,
+		fileInfoLimiter: fileInfoLimiter,
+		stats:           stats,
+		releases:        resolver,
 		http: &http.Server{
 			Addr:              cfg.Addr,
 			Handler:           mux,
@@ -269,8 +300,13 @@ func (s *Server) Start() error {
 
 // Shutdown gracefully shuts down the server.
 func (s *Server) Shutdown(ctx context.Context) error {
+	// Tell clients the server is restarting so resumable senders reconnect.
+	// Refuse new sockets first so clients don't resume into this process.
+	s.signalHandler.draining.Store(true)
+	s.sessions.CloseAll(ctx, websocket.StatusServiceRestart, "server restarting")
 	s.sessions.Stop()
 	s.limiter.Stop()
+	s.fileInfoLimiter.Stop()
 	s.stats.Stop()
 	if s.releases != nil {
 		s.releases.Stop()
