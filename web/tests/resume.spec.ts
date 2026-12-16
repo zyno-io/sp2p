@@ -376,7 +376,9 @@ test("a receiver that leaves during sender key derivation is noticed promptly", 
     await expect(sender.locator(".status-text")).toContainText("Exchanging encryption keys", { timeout: 10_000 });
     await new Promise(resolve => setTimeout(resolve, 700));
     await receiver.close();
-    await expect(sender.locator(".error-message")).toContainText("Peer disconnected", { timeout: 12_000 });
+    // A resumable link re-arms instead of failing (see rearm.spec.ts).
+    await expect(sender.locator(".status-text")).toContainText("receiver disconnected before the transfer started", { timeout: 12_000 });
+    await expect(sender.locator(".error-message")).toHaveCount(0);
   } finally {
     await senderContext.close();
     await receiverContext.close();

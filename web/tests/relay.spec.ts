@@ -752,7 +752,16 @@ async function runConsentSplit(opts: RunConsentSplitOptions): Promise<void> {
 
     // ── Assertions: the accepting side sees the peer's decline promptly ──
     const wantAccepterMessage = relayDeclinedMessage("declined", accepterOwnRole);
-    if (acceptSide) {
+    if (acceptSide && decliner === "receiver") {
+      // A browser sender does not fail when its receiver declines: it re-arms
+      // the same link and waits for another receiver.
+      await expect(acceptSide.page.locator(".status-text")).toContainText(
+        "The receiver declined the relay. Waiting for receiver", { timeout: CONSENT_SPLIT_DECLINE_WINDOW_MS });
+      expect(Date.now() - declineStart).toBeLessThan(CONSENT_SPLIT_DECLINE_WINDOW_MS);
+      await expect(acceptSide.page.locator(".share-url")).toBeVisible();
+      await expect(acceptSide.page.locator(".error-message")).toHaveCount(0);
+      expect(acceptSide.dialogs).toEqual([{ type: "confirm", message: RELAY_CONFIRM }]);
+    } else if (acceptSide) {
       await expect(acceptSide.page.locator(".error-message")).toBeVisible({ timeout: CONSENT_SPLIT_DECLINE_WINDOW_MS });
       expect(Date.now() - declineStart).toBeLessThan(CONSENT_SPLIT_DECLINE_WINDOW_MS);
       expect(await acceptSide.page.locator(".error-message").textContent()).toBe(wantAccepterMessage);

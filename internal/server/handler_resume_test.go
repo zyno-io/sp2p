@@ -517,3 +517,105 @@ func TestResumeFlow_DoneAfterReceiverLeft(t *testing.T) {
 		t.Fatalf("resume after done: %+v", e)
 	}
 }
+
+// resumeWithRetry resumes on a new socket, retrying session_busy (the old
+// session may not be torn down yet) for a bounded time.
+func resumeWithRetry(t *testing.T, wsURL, id, token string) (*websocket.Conn, signal.Welcome) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		conn := sendResume(t, wsURL, id, token)
+		env := wsRead(t, conn)
+		if env.Type == signal.TypeWelcome {
+			var w signal.Welcome
+			env.ParsePayload(&w)
+			return conn, w
+		}
+		var e signal.Error
+		env.ParsePayload(&e)
+		if env.Type != signal.TypeError || e.Code != signal.ErrCodeSessionBusy || time.Now().After(deadline) {
+			t.Fatalf("resume: %s %+v", env.Type, e)
+		}
+		conn.CloseNow()
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func joinReceiver(t *testing.T, wsURL, id string) *websocket.Conn {
+	t.Helper()
+	recv := wsConnect(t, wsURL)
+	wsSend(t, recv, signal.TypeJoin, signal.Join{Version: signal.ProtocolVersion, SessionID: id})
+	if env := wsRead(t, recv); env.Type != signal.TypeWelcome {
+		t.Fatalf("receiver join: %s", env.Type)
+	}
+	return recv
+}
+
+// A paired sender whose socket drops can reclaim the same link and admit a
+// new receiver (the browser sender's re-arm after a failed pairing).
+func TestRearm_AfterSenderDropsPairedSession(t *testing.T) {
+	_, _, wsURL := startResumeServer(t, Config{ConfigDir: t.TempDir()})
+	sender, w := helloResume(t, wsURL)
+	recv := joinReceiver(t, wsURL, w.SessionID)
+	if env := wsRead(t, sender); env.Type != signal.TypePeerJoined {
+		t.Fatalf("sender: %s", env.Type)
+	}
+
+	sender.Close(websocket.StatusGoingAway, "")
+	if env := wsRead(t, recv); env.Type != signal.TypePeerLeft {
+		t.Fatalf("receiver: %s, want peer-left", env.Type)
+	}
+
+	sender2, w2 := resumeWithRetry(t, wsURL, w.SessionID, w.ResumeToken)
+	if !w2.Resumed || w2.SessionID != w.SessionID {
+		t.Fatalf("resume welcome: %+v", w2)
+	}
+	joinReceiver(t, wsURL, w.SessionID)
+	if env := wsRead(t, sender2); env.Type != signal.TypePeerJoined {
+		t.Fatalf("sender2: %s, want peer-joined", env.Type)
+	}
+}
+
+// A receiver that leaves a paired session leaves the sender's socket open;
+// the sender may resume on a new socket while the old one lingers, and the
+// stale socket's later done-close must not end the re-armed link.
+func TestRearm_AfterReceiverLeavesPairedSession(t *testing.T) {
+	srv, _, wsURL := startResumeServer(t, Config{ConfigDir: t.TempDir()})
+	oldSender, w := helloResume(t, wsURL)
+	recv := joinReceiver(t, wsURL, w.SessionID)
+	if env := wsRead(t, oldSender); env.Type != signal.TypePeerJoined {
+		t.Fatalf("sender: %s", env.Type)
+	}
+
+	recv.Close(websocket.StatusNormalClosure, "")
+	if env := wsRead(t, oldSender); env.Type != signal.TypePeerLeft {
+		t.Fatalf("sender: %s, want peer-left", env.Type)
+	}
+
+	newSender, w2 := resumeWithRetry(t, wsURL, w.SessionID, w.ResumeToken)
+	if !w2.Resumed || w2.SessionID != w.SessionID {
+		t.Fatalf("resume welcome: %+v", w2)
+	}
+	recv2 := joinReceiver(t, wsURL, w.SessionID)
+	if env := wsRead(t, newSender); env.Type != signal.TypePeerJoined {
+		t.Fatalf("new sender: %s, want peer-joined", env.Type)
+	}
+
+	// The superseded socket claims done and goes away.
+	before := srv.signalHandler.teardowns.Load()
+	wsSend(t, oldSender, signal.TypeClose, signal.Close{Reason: signal.CloseReasonDone})
+	oldSender.CloseNow()
+	waitFor(t, "old sender teardown", func() bool { return srv.signalHandler.teardowns.Load() > before })
+
+	if srv.sessions.IsClosed(w.SessionID) {
+		t.Fatal("stale done-close tombstoned the re-armed link")
+	}
+	if srv.sessions.Get(w.SessionID) == nil {
+		t.Fatal("stale sender removed the re-armed session")
+	}
+	// Still paired: signaling flows between the new pair.
+	wsSend(t, newSender, signal.TypeOffer, signal.SDP{SDP: "o", Type: "offer"})
+	if got := wsRead(t, recv2); got.Type != signal.TypeOffer {
+		t.Fatalf("receiver got %s", got.Type)
+	}
+}

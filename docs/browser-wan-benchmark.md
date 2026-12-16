@@ -2,10 +2,13 @@
 
 ## Outcome
 
-The sender's share controls now disappear when a receiver joins, before key
-exchange or WebRTC connectivity. Joining claims the one-use session; another
-receiver cannot reuse that code. A regression test holds offer creation open
-and checks that both the commands and any open QR modal have disappeared.
+The sender's share controls now hide when a receiver joins, before key
+exchange or WebRTC connectivity. Joining claims the session; no one else can
+join it while it is claimed. A browser sender that can resume its link re-arms
+the same code (up to five times) if pairing fails before key confirmation, and
+shows the controls again; once keys are confirmed the link is spent, so each
+link still carries one transfer. A regression test holds offer creation open
+and checks that both the commands and any open QR modal are hidden.
 
 The WAN tests reproduced delivery stalls while the browser remained responsive.
 Controls point to Chrome UDP buffer pressure and SCTP recovery as substantial
