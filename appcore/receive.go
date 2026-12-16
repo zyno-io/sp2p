@@ -4,9 +4,11 @@ package appcore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/zyno-io/sp2p/internal/flow"
 	"github.com/zyno-io/sp2p/internal/signal"
@@ -108,6 +110,9 @@ func StartReceive(o *Options, l *Link, r *ReceiveRequest, ls Listener) (*Transfe
 	t, ctx := newTransfer(ls)
 	h := &handler{t: t}
 	approved := r.approved
+	if approved != nil && (approved.sessionID == "" || approved.sessionID != l.l.SessionID()) {
+		approved = nil // hand-built, or fetched for a different link
+	}
 	maxBytes := r.MaxBytes
 	cfg := flow.ReceiveConfig{
 		ServerURL:       signal.WebSocketURL(l.l.Server()),
@@ -125,6 +130,20 @@ func StartReceive(o *Options, l *Link, r *ReceiveRequest, ls Listener) (*Transfe
 	}
 	h.approver = newGate(h, out != nil, maxBytes, approved)
 	go func() {
+		if approved == nil {
+			// Fail fast on a wrong code. Whatever else this finds is ignored
+			// and never used for approval.
+			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, perr := fetchPreview(pctx, l.l)
+			cancel()
+			if errors.Is(perr, flow.ErrPreviewInvalid) {
+				if out != nil {
+					out.Close()
+				}
+				t.finish(perr, "")
+				return
+			}
+		}
 		res, err := flow.Receive(ctx, cfg, h)
 		saved := ""
 		if err == nil && res != nil {
@@ -147,7 +166,8 @@ func newGate(h *handler, toFile bool, maxBytes int64, approved *Preview) func(co
 	return func(ctx context.Context, meta *transfer.Metadata) error {
 		// Legacy v2 peers skip size enforcement, so never trust a preview
 		// match (or wait for approval) with them.
-		if h.version.Load() == 2 {
+		// Fails closed: an unreported version is refused too.
+		if h.version.Load() != 3 {
 			return newError(CodeProtocol, "the sender uses an older sp2p version that cannot be trusted with this transfer; ask them to update")
 		}
 		if toFile && meta.IsFolder {
@@ -164,6 +184,9 @@ func newGate(h *handler, toFile bool, maxBytes int64, approved *Preview) func(co
 		if approved != nil {
 			if matchesPreview(approved, meta) {
 				return nil
+			}
+			if sameUpToNameCleaning(approved, meta) {
+				return h.askUser(ctx, meta)
 			}
 			return newError(CodeTransferDetailsChange, "the transfer is not what the sender previewed")
 		}

@@ -1088,6 +1088,11 @@ func TestGateRefusesLegacyProtocolBeforePreviewMatch(t *testing.T) {
 	if err := gate(context.Background(), meta); ErrorCode(err) != CodeProtocol {
 		t.Fatalf("v2 exact match: %v", err)
 	}
+	h.version.Store(0) // never reported: fail closed
+	if err := gate(context.Background(), meta); ErrorCode(err) != CodeProtocol {
+		t.Fatalf("unreported version: %v", err)
+	}
+	h.OnProtocolVersion(2)
 	if err := newGate(h, false, 0, nil)(context.Background(), meta); ErrorCode(err) != CodeProtocol {
 		t.Fatalf("v2 without preview: %v", err)
 	}
@@ -1254,4 +1259,139 @@ func TestNetworkErrorsNeverContainSeed(t *testing.T) {
 	if ErrorCode(werr) != CodeNetwork {
 		t.Errorf("code = %q (%v)", ErrorCode(werr), werr)
 	}
+}
+
+func TestGateAsksWhenOnlyTheNameCleaningDiffers(t *testing.T) {
+	rec := newRecorder(t)
+	tr, ctx := newTransfer(rec)
+	h := &handler{t: tr}
+	h.OnProtocolVersion(3)
+
+	// `sp2p send .`: the preview has no name, the receiver saves "received-file".
+	approved := &Preview{Name: "", Size: 10, sessionID: "x"}
+	gate := newGate(h, false, 0, approved)
+	res := make(chan error, 1)
+	go func() { res <- gate(ctx, &transfer.Metadata{Name: ".", Size: 10}) }()
+	waitFor(t, rec.approval, "approval request")
+	tr.Approve(true)
+	if err := <-res; err != nil {
+		t.Fatalf("name-cleaning difference must ask, got %v", err)
+	}
+
+	// A name changed by sanitizing: ask, don't reject.
+	n := "bad\u202e.txt"
+	approved = &Preview{Name: flow.PreviewName(n), Size: 10}
+	if safetext.Sanitize(n) != n {
+		go func() { res <- newGate(h, false, 0, approved)(ctx, &transfer.Metadata{Name: n, Size: 10}) }()
+		waitFor(t, rec.approval, "approval request")
+		tr.Approve(true)
+		if err := <-res; err != nil {
+			t.Fatalf("sanitized name must ask, got %v", err)
+		}
+	}
+
+	// A real difference is still rejected without asking.
+	for name, meta := range map[string]*transfer.Metadata{
+		"size":   {Name: ".", Size: 11},
+		"folder": {Name: ".", Size: 10, IsFolder: true},
+		"name":   {Name: "other.bin", Size: 10},
+	} {
+		if err := gate(ctx, meta); ErrorCode(err) != CodeTransferDetailsChange {
+			t.Errorf("%s difference: %v", name, err)
+		}
+	}
+	if rec.count("approval") != 2 && safetext.Sanitize(n) != n || rec.count("approval") != 1 && safetext.Sanitize(n) == n {
+		t.Errorf("approval requests = %d", rec.count("approval"))
+	}
+	tr.finish(nil, "")
+}
+
+func TestPreviewNameMatchesFetchedCleaning(t *testing.T) {
+	for in, want := range map[string]string{".": "", "..": "", "": "", "dir/f.txt": "f.txt", `a\b`: "b", "plain": "plain"} {
+		if got := flow.PreviewName(in); got != want {
+			t.Errorf("PreviewName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestHandBuiltOrForeignPreviewIsIgnored(t *testing.T) {
+	s := startServer(t)
+	src := t.TempDir()
+	randomFile(t, src, "a.bin", 3000)
+	req := NewSendRequest()
+	req.AddPath(filepath.Join(src, "a.bin"))
+	sender, _, l := startSend(t, s, req)
+	real, err := fetchPreviewEventually(s, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Hand-built: same content as the real preview, but not tied to a link.
+	handBuilt := &Preview{Name: real.Name, Size: real.Size}
+	rr := outDirReq(t.TempDir())
+	rr.SetApprovedPreview(handBuilt)
+	recv, rrec := receiveRaw(t, s, l, rr)
+	waitFor(t, rrec.approval, "approval request for a hand-built preview")
+	recv.Cancel()
+	waitTransfer(t, recv)
+	sender.Cancel()
+	waitTransfer(t, sender)
+
+	// Fetched for another link (a fresh sender: the first re-arms after a peer leaves).
+	sender, _, l = startSend(t, s, req)
+	real, err = fetchPreviewEventually(s, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := *real
+	foreign.sessionID = "otherses"
+	rr = outDirReq(t.TempDir())
+	rr.SetApprovedPreview(&foreign)
+	recv, rrec = receiveRaw(t, s, l, rr)
+	waitFor(t, rrec.approval, "approval request for a foreign preview")
+	recv.Approve(true)
+	if err := waitTransfer(t, recv); err != nil {
+		t.Fatal(err)
+	}
+	waitTransfer(t, sender)
+}
+
+func TestStreamProgressTotalIsUnknown(t *testing.T) {
+	rec := newRecorder(t)
+	tr, _ := newTransfer(rec)
+	h := &handler{t: tr}
+	h.OnMetadata(&transfer.Metadata{Name: "s", Size: 10, StreamMode: true})
+	h.OnProgress(10) // equals the unenforced declared size: must not count as final
+	tr.mu.Lock()
+	total := tr.total
+	tr.mu.Unlock()
+	if total != 0 {
+		t.Fatalf("total = %d, want 0", total)
+	}
+	tr.finish(nil, "")
+	waitDelivered(t, tr)
+}
+
+func TestWrongCodeFailsFast(t *testing.T) {
+	s := startServer(t)
+	src := t.TempDir()
+	randomFile(t, src, "x.bin", 100)
+	req := NewSendRequest()
+	req.AddPath(filepath.Join(src, "x.bin"))
+	sender, _, real := startSend(t, s, req)
+	if _, err := fetchPreviewEventually(s, real); err != nil {
+		t.Fatal(err)
+	}
+	other, _, _ := crypto.GenerateTransferSeed(false)
+	wrong, err := ParseLink(real.SessionID()+"-"+other, s.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	recv, _ := receiveRaw(t, s, wrong, outDirReq(t.TempDir()))
+	err = waitTransfer(t, recv)
+	if ErrorCode(err) != CodePreviewInvalid || time.Since(start) > 10*time.Second {
+		t.Fatalf("err = %v (%q) after %v", err, ErrorCode(err), time.Since(start))
+	}
+	sender.Cancel()
 }

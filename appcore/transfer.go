@@ -203,7 +203,11 @@ func (h *handler) OnConnectionMethodsReset() {}
 func (h *handler) OnMetadata(meta *transfer.Metadata) {
 	size := int64(meta.Size)
 	h.t.mu.Lock()
-	h.t.total = size // 0 for streams: progress then reports an unknown total
+	if meta.StreamMode {
+		h.t.total = 0 // the declared size is not enforced: report an unknown total
+	} else {
+		h.t.total = size
+	}
 	h.t.mu.Unlock()
 	name, folder, count := displayName(meta.Name), meta.IsFolder, int64(meta.FileCount)
 	if meta.StreamMode {
@@ -347,26 +351,34 @@ func savedBase(name string) string {
 // displayName is the sanitized name shown to the user for what will be saved.
 func displayName(name string) string { return safetext.Sanitize(savedBase(name)) }
 
+// sameTransferIgnoringName reports whether size, folder flag and file count
+// match the preview (file count only when both sides know it).
+func sameTransferIgnoringName(p *Preview, meta *transfer.Metadata) bool {
+	if meta.StreamMode || p == nil || int64(meta.Size) != p.Size || meta.IsFolder != p.IsFolder {
+		return false
+	}
+	return !(p.FileCount > 0 && meta.FileCount > 0 && int64(meta.FileCount) != p.FileCount)
+}
+
 // matchesPreview reports whether the sender's metadata is exactly what the
 // app-approved preview promised. Stream mode never matches. The name must also
 // survive sanitizing unchanged and equal what the receiver will save, so a
 // name the user saw differently from what is written never auto-approves.
 // FileCount is compared only when both sides know it.
 func matchesPreview(p *Preview, meta *transfer.Metadata) bool {
-	if meta.StreamMode || p == nil {
+	if !sameTransferIgnoringName(p, meta) {
 		return false
 	}
 	base := savedBase(meta.Name)
-	if safetext.Sanitize(base) != base || base != p.Name {
-		return false
-	}
-	if int64(meta.Size) != p.Size || meta.IsFolder != p.IsFolder {
-		return false
-	}
-	if p.FileCount > 0 && meta.FileCount > 0 && int64(meta.FileCount) != p.FileCount {
-		return false
-	}
-	return true
+	return safetext.Sanitize(base) == base && base == p.Name
+}
+
+// sameUpToNameCleaning reports whether everything but the display form of the
+// name matches: the preview's own name cleaning applied to the sender's name
+// gives the previewed name. Such a transfer is the one that was previewed, but
+// the name the user will get differs from what they saw, so they are asked.
+func sameUpToNameCleaning(p *Preview, meta *transfer.Metadata) bool {
+	return sameTransferIgnoringName(p, meta) && flow.PreviewName(meta.Name) == p.Name
 }
 
 // dispatcher delivers listener calls in order from one goroutine.

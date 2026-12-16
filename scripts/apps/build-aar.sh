@@ -92,10 +92,10 @@ for so in "$tmp"/jni/*/*.so; do
     echo "    16 KB alignment: FAIL (no LOAD segments found)"
     fail=1
   elif [ -n "$bad" ] && [ "$required" -eq 1 ]; then
-    echo "    16 KB alignment: FAIL (LOAD align$bad)"
+    echo "    16 KB alignment: FAIL (LOAD align $bad)"
     fail=1
   elif [ -n "$bad" ]; then
-    echo "    16 KB alignment: not aligned (LOAD align$bad; not required for $abi)"
+    echo "    16 KB alignment: not aligned (LOAD align $bad; not required for $abi)"
   else
     echo "    16 KB alignment: ok ($loads LOAD segments)"
   fi

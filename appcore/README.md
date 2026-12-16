@@ -37,7 +37,14 @@ dismiss a relay prompt that was withdrawn without an answer.
 ## Receive gate
 
 The app fetches the preview (`FetchPreview`), shows it to the user, and passes
-what was shown with `SetApprovedPreview`. The core does not fetch one itself.
+what was shown with `SetApprovedPreview`. The core does not use one it fetched itself: without an approved preview
+it only does a best-effort fetch to fail fast on a wrong code (`preview_invalid`),
+and always asks. If `FetchPreview` returns `preview_invalid` the code is wrong:
+don't call `StartReceive`. An approved preview must come from `FetchPreview` for
+the same link; a hand-built one, or one for another link, counts as absent.
+If the sender's name differs only in how the preview cleans it (for example
+`sp2p send .`, or characters sanitizing changes) the user is asked instead of
+the transfer being rejected.
 If the sender's metadata matches that preview exactly (name as the receiver
 will save it, size, folder flag; file count when both sides know it) the
 transfer starts without asking and is capped at the preview size. A mismatch

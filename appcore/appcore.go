@@ -128,6 +128,8 @@ type Preview struct {
 	Size      int64
 	IsFolder  bool
 	FileCount int64
+
+	sessionID string // the link the preview was fetched for; set by FetchPreview
 }
 
 // FetchPreview downloads and decrypts the sender's preview, with a 20 second
@@ -151,5 +153,5 @@ func fetchPreview(ctx context.Context, l *link.Link) (*Preview, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Preview{Name: p.Name, Size: p.Size, IsFolder: p.IsFolder, FileCount: p.FileCount}, nil
+	return &Preview{Name: p.Name, Size: p.Size, IsFolder: p.IsFolder, FileCount: p.FileCount, sessionID: l.SessionID()}, nil
 }

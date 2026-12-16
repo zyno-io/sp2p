@@ -42,6 +42,7 @@ require (
 replace github.com/zyno-io/sp2p => ../../..
 
 // Replace directives of dependencies are ignored, so repeat the root module's.
+// Keep in sync with the root go.mod (CI checks the two match).
 replace github.com/pion/ice/v4 => github.com/zynoconsulting/ice/v4 v4.4.5-0.20261001013836-36c12019e993
 
 tool (
