@@ -31,6 +31,12 @@ type lineBuffer struct {
 	rest  []byte
 }
 
+func (b *lineBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.all.String()
+}
+
 func newLineBuffer() *lineBuffer { return &lineBuffer{lines: make(chan string, 256)} }
 
 func (b *lineBuffer) Write(p []byte) (int, error) {
@@ -71,7 +77,7 @@ func caseAppCLI(ctx context.Context, r *rig, o Options) (CaseResult, error) {
 	buf := newLineBuffer()
 	cmd.Stdout, cmd.Stderr = buf, buf
 	if err := cmd.Run(); err != nil {
-		return CaseResult{}, fmt.Errorf("sp2p receive: %w", err) // the output may hold the code: not included
+		return CaseResult{}, fmt.Errorf("sp2p receive: %w; output: %s", err, tail(buf.String(), 600))
 	}
 	st, err := r.waitTransfer(ctx, sid, service.StatusDone)
 	if err != nil {
@@ -108,7 +114,7 @@ func caseCLIApp(ctx context.Context, r *rig, o Options) (CaseResult, error) {
 				code = ev.Code
 			}
 		case err := <-done:
-			return CaseResult{}, fmt.Errorf("sp2p send ended before its link (%v)", err)
+			return CaseResult{}, fmt.Errorf("sp2p send ended before its link (%v); output: %s", err, tail(buf.String(), 600))
 		case <-ctx.Done():
 			return CaseResult{}, fmt.Errorf("timed out waiting for the sender's link")
 		}
@@ -121,7 +127,7 @@ func caseCLIApp(ctx context.Context, r *rig, o Options) (CaseResult, error) {
 	select {
 	case err := <-done:
 		if err != nil {
-			return res, fmt.Errorf("sp2p send: %w", err)
+			return res, fmt.Errorf("sp2p send: %w; output: %s", err, tail(buf.String(), 600))
 		}
 	case <-ctx.Done():
 		return res, fmt.Errorf("timed out waiting for sp2p send to exit")

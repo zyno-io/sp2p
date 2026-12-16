@@ -125,7 +125,7 @@ func (r *rig) waitTransfer(ctx context.Context, id, status string) (service.Tran
 			return true
 		}
 		if t.Status == service.StatusFailed || t.Status == service.StatusCancelled || t.Status == service.StatusDone {
-			failure = fmt.Errorf("transfer ended as %s (%s) while waiting for %s", t.Status, t.ErrorCode, status)
+			failure = fmt.Errorf("transfer ended as %s (code=%q detail=%q) while waiting for %s", t.Status, t.ErrorCode, redact(t.ErrorDetail), status)
 			return true
 		}
 		return false
@@ -168,7 +168,7 @@ func (r *rig) receive(ctx context.Context, input string) (service.TransferState,
 	l, err := r.waitLink(ctx, res.LinkID, service.LinkReady)
 	if err != nil {
 		cur, _ := r.link(res.LinkID)
-		return service.TransferState{}, fmt.Errorf("%w (link %s %s)", err, cur.Status, cur.ErrorCode)
+		return service.TransferState{}, fmt.Errorf("%w (link %s code=%q detail=%q)", err, cur.Status, cur.ErrorCode, redact(cur.ErrorDetail))
 	}
 	acc := r.svc.AcceptLink(l.ID, l.PreviewRev)
 	if acc.TransferID == "" {
