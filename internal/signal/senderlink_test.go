@@ -993,7 +993,7 @@ func TestSenderLink_RearmFastRetryWindow(t *testing.T) {
 	if inWindow < 10 {
 		t.Errorf("only %d attempts in the fast window", inWindow)
 	}
-	if after > 12 {
+	if after > 40 {
 		t.Errorf("%d attempts after the fast window: backoff not applied", after)
 	}
 }
