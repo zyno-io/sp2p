@@ -12,11 +12,11 @@ require (
 	github.com/pion/stun/v4 v4.0.1
 	github.com/pion/turn/v5 v5.1.3
 	github.com/pion/webrtc/v4 v4.2.26
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.61.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/sys v0.50.0
-	golang.org/x/term v0.48.0
-	golang.org/x/text v0.44.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
+	golang.org/x/text v0.45.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -34,8 +34,11 @@ require (
 	github.com/pion/srtp/v3 v3.1.3 // indirect
 	github.com/pion/transport/v5 v5.1.5 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca // indirect
+	golang.org/x/mod v0.44.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
+	golang.org/x/tools v0.54.0 // indirect
 	rsc.io/qr v0.2.0 // indirect
 )
 
@@ -44,3 +47,5 @@ require (
 // Upstream: https://github.com/pion/ice/pull/1021 (ice v5). Remove once the pion/webrtc
 // version we use includes that fix.
 replace github.com/pion/ice/v4 => github.com/zynoconsulting/ice/v4 v4.4.5-0.20261001013836-36c12019e993
+
+tool golang.org/x/mobile/cmd/gomobile

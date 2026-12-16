@@ -1,5 +1,6 @@
 # Binaries
 bin/
+build/
 /sp2p
 /sp2p-server
 *.exe
