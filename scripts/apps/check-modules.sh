@@ -58,17 +58,19 @@ for dir in "$@"; do
       err "$dir: @wailsio/runtime $runtime does not equal the Wails module $wails (it must be exact)"
     fi
 
+    # Each OS has its own file set (intake_darwin.go, platform_windows.go).
     # go list without -test excludes test imports.
-    bad="$(cd "$dir" && go list -e -f '{{.ImportPath}} {{join .Imports " "}}' ./... |
-      awk '{for (i = 2; i <= NF; i++) if ($i ~ /^github.com\/zyno-io\/sp2p(\/|$)/ && $i != "github.com/zyno-io/sp2p/appcore" && $i !~ /^github.com\/zyno-io\/sp2p\/apps\/desktop(\/|$)/) print $1 " imports " $i}')"
-    if [ -n "$bad" ]; then
-      err "$dir: non-test code may import only appcore from this repo:"
-      echo "$bad" >&2
-    fi
-
-    if (cd "$dir" && go list -deps ./internal/... | grep -q '^github.com/wailsapp/'); then
-      err "$dir: ./internal/... must not depend on Wails (the service layer stays UI-free)"
-    fi
+    for goos in linux darwin windows; do
+      bad="$(cd "$dir" && GOOS=$goos CGO_ENABLED=0 go list -e -f '{{.ImportPath}} {{join .Imports " "}}' ./... |
+        awk '{for (i = 2; i <= NF; i++) if ($i ~ /^github.com\/zyno-io\/sp2p(\/|$)/ && $i != "github.com/zyno-io/sp2p/appcore" && $i !~ /^github.com\/zyno-io\/sp2p\/apps\/desktop(\/|$)/) print $1 " imports " $i}')"
+      if [ -n "$bad" ]; then
+        err "$dir ($goos): non-test code may import only appcore from this repo:"
+        echo "$bad" >&2
+      fi
+      if (cd "$dir" && GOOS=$goos CGO_ENABLED=0 go list -deps ./internal/... | grep -q '^github.com/wailsapp/'); then
+        err "$dir ($goos): ./internal/... must not depend on Wails (the service layer stays UI-free)"
+      fi
+    done
 
     if [ -d "$dir/frontend/src" ] && grep -rnE '\bconsole\.' "$dir/frontend/src" >&2; then
       err "$dir: console.* in frontend/src"

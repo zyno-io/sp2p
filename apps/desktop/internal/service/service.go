@@ -137,8 +137,9 @@ func (s *Service) nowMs() int64 { return s.clk.Now().UnixMilli() }
 // s.mu and flushed in that order.
 func (s *Service) queueLocked(it outItem) { s.out = append(s.out, it) }
 
-// flush delivers queued events and reports, in order, outside s.mu. The
-// emitter must not call flush re-entrantly (it may call Snapshot).
+// flush delivers queued events and reports, in order, outside s.mu. The Emit
+// and Report callbacks must not call any Service or UI method (flush is not
+// re-entrant).
 func (s *Service) flush() {
 	s.emitMu.Lock()
 	defer s.emitMu.Unlock()
@@ -262,6 +263,11 @@ func (s *Service) OpenLink(input string, src Source) OpenResult {
 }
 
 func (s *Service) openLink(input string, src Source) OpenResult {
+	if src == SrcPaste {
+		s.mu.Lock()
+		s.reportLocked(ReportEvent{Event: "intent", Source: string(src), Links: 1})
+		s.mu.Unlock()
+	}
 	l, perr := s.core.Parse(input, s.defaultServer())
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -289,7 +295,7 @@ func (s *Service) openLink(input string, src Source) OpenResult {
 	}
 	sid := l.SessionID()
 	for _, e := range s.links {
-		if e.st.SessionID == sid && e.st.Status != LinkInvalid {
+		if e.st.SessionID == sid && e.st.Status != LinkInvalid && e.st.Status != LinkAccepted {
 			return OpenResult{LinkID: e.st.ID}
 		}
 	}
@@ -499,6 +505,9 @@ func (s *Service) SendPaths(paths []string, src Source) (string, error) {
 	}
 	name, size, isFolder := describePaths(paths)
 	s.mu.Lock()
+	if src == SrcDrop || src == SrcPicker {
+		s.reportLocked(ReportEvent{Event: "intent", Source: string(src), Files: len(paths)})
+	}
 	if s.closed {
 		s.mu.Unlock()
 		return "", errors.New(CodeInvalidState)
