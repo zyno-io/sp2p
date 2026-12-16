@@ -1,0 +1,13 @@
+# Reference only. The build scripts in ../scripts do not read this file, and
+# `wails3 update build-assets` must never be run: it would overwrite the
+# hand-owned Info.plist, entitlements and NSIS script in this directory.
+# Names: display SP2P, bundle ID io.zyno.sp2p, executable sp2p-desktop.
+version: '3'
+info:
+  companyName: "Signal 24"
+  productName: "SP2P"
+  productIdentifier: "io.zyno.sp2p"
+  description: "Secure peer-to-peer file transfer"
+  copyright: "SPDX-License-Identifier: MIT"
+  comments: "https://sp2p.io"
+  version: "0.1.0"
