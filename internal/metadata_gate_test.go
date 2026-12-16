@@ -39,6 +39,12 @@ func (g *gateReceiver) ApproveMetadata(ctx context.Context, meta *transfer.Metad
 	return g.approve(ctx, meta)
 }
 
+type gateOpts struct {
+	recvCtx             context.Context
+	cancelRecv          context.CancelFunc
+	cancelSenderOnEntry bool // cancel the sender's context when the approver is entered
+}
+
 type gateRun struct {
 	sendErr error
 	recvErr error
@@ -49,8 +55,19 @@ type gateRun struct {
 // runGate pairs a sender and receiver in-process. recvCtx may be canceled by
 // the approver to test cancellation.
 func runGate(t *testing.T, meta *transfer.Metadata, src io.Reader, outDir string,
-	approve func(ctx context.Context, meta *transfer.Metadata) error, cancelRecv context.CancelFunc, recvCtx context.Context) gateRun {
+	approve func(ctx context.Context, meta *transfer.Metadata) error, opt gateOpts) gateRun {
 	t.Helper()
+	return runGateWith(t, meta, src, outDir, func(g *gateReceiver) flow.Handler { g.approve = approve; return g }, opt)
+}
+
+// runGateWith lets the caller wrap the receive handler.
+func runGateWith(t *testing.T, meta *transfer.Metadata, src io.Reader, outDir string,
+	wrap func(*gateReceiver) flow.Handler, opts ...gateOpts) gateRun {
+	t.Helper()
+	var opt gateOpts
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 	srv, err := server.New(server.Config{Addr: ":0", BaseURL: "http://localhost"})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
@@ -61,14 +78,17 @@ func runGate(t *testing.T, meta *transfer.Metadata, src io.Reader, outDir string
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	recvCtx, cancelRecv := opt.recvCtx, opt.cancelRecv
 	if recvCtx == nil {
 		recvCtx = ctx
 	}
+	sendCtx, cancelSend := context.WithCancel(ctx)
+	defer cancelSend()
 
 	sh := newResumeHandler()
 	sendErr := make(chan error, 1)
 	go func() {
-		sendErr <- flow.Send(ctx, flow.SendConfig{
+		sendErr <- flow.Send(sendCtx, flow.SendConfig{
 			ServerURL: wsURL, BaseURL: "http://localhost", Meta: meta, Reader: src,
 			Transport: conn.TransportTCP, Parallel: 1,
 		}, sh)
@@ -82,7 +102,15 @@ func runGate(t *testing.T, meta *transfer.Metadata, src io.Reader, outDir string
 		t.Fatal("no transfer code")
 	}
 
-	gate := &gateReceiver{resumeHandler: newResumeHandler(), approve: approve}
+	gate := &gateReceiver{resumeHandler: newResumeHandler()}
+	handler := wrap(gate)
+	if opt.cancelSenderOnEntry {
+		inner := gate.approve
+		gate.approve = func(ctx context.Context, m *transfer.Metadata) error {
+			cancelSend()
+			return inner(ctx, m)
+		}
+	}
 	type rr struct {
 		res *flow.ReceiveResult
 		err error
@@ -91,7 +119,7 @@ func runGate(t *testing.T, meta *transfer.Metadata, src io.Reader, outDir string
 	go func() {
 		res, err := flow.Receive(recvCtx, flow.ReceiveConfig{
 			ServerURL: wsURL, Code: code, OutputDir: outDir, Transport: conn.TransportTCP, Parallel: 1,
-		}, gate)
+		}, handler)
 		recvDone <- rr{res, err}
 	}()
 
@@ -164,7 +192,7 @@ func TestMetadataGate_ApproveSingleFile(t *testing.T) {
 		entries, _ := os.ReadDir(out)
 		seenEmpty = len(entries) == 0 // nothing may exist at approval time
 		return nil
-	}, nil, nil)
+	}, gateOpts{})
 	if run.sendErr != nil || run.recvErr != nil {
 		t.Fatalf("send=%v recv=%v", run.sendErr, run.recvErr)
 	}
@@ -191,7 +219,7 @@ func TestMetadataGate_ApproveFolder(t *testing.T) {
 			t.Errorf("output dir not empty at approval: %v", entries)
 		}
 		return nil
-	}, nil, nil)
+	}, gateOpts{})
 	if run.sendErr != nil || run.recvErr != nil {
 		t.Fatalf("send=%v recv=%v", run.sendErr, run.recvErr)
 	}
@@ -221,7 +249,7 @@ func TestMetadataGate_RejectLeavesNothing(t *testing.T) {
 				meta = &transfer.Metadata{Name: "no.bin", Size: uint64(len(payload))}
 				src = bytes.NewReader(payload)
 			}
-			run := runGate(t, meta, src, out, func(context.Context, *transfer.Metadata) error { return declined }, nil, nil)
+			run := runGate(t, meta, src, out, func(context.Context, *transfer.Metadata) error { return declined }, gateOpts{})
 			if !errors.Is(run.recvErr, flow.ErrMetadataRejected) || !errors.Is(run.recvErr, declined) {
 				t.Fatalf("receive err = %v, want ErrMetadataRejected joined with approver error", run.recvErr)
 			}
@@ -255,12 +283,133 @@ func TestMetadataGate_ContextCancelWhileApproverBlocks(t *testing.T) {
 		close(entered)
 		<-ctx.Done() // a UI waiting on the user
 		return ctx.Err()
-	}, cancel, recvCtx)
-	if !errors.Is(run.recvErr, flow.ErrMetadataRejected) || !errors.Is(run.recvErr, context.Canceled) {
-		t.Fatalf("receive err = %v", run.recvErr)
+	}, gateOpts{recvCtx: recvCtx, cancelRecv: cancel})
+	if !errors.Is(run.recvErr, context.Canceled) || errors.Is(run.recvErr, flow.ErrMetadataRejected) {
+		t.Fatalf("receive err = %v, want context.Canceled and not ErrMetadataRejected", run.recvErr)
 	}
 	if run.sendErr == nil {
 		t.Fatal("sender saw success after the receiver was canceled")
 	}
 	assertEmptyDir(t, out)
+}
+
+func TestMetadataGate_SenderCancelsDuringApproval(t *testing.T) {
+	out := t.TempDir()
+	payload := randomBytes(1 << 20)
+	meta := &transfer.Metadata{Name: "gone.bin", Size: uint64(len(payload))}
+	run := runGate(t, meta, bytes.NewReader(payload), out, func(ctx context.Context, m *transfer.Metadata) error {
+		<-ctx.Done() // the peer going away must cancel ctx
+		return ctx.Err()
+	}, gateOpts{cancelSenderOnEntry: true})
+	if run.recvErr == nil || errors.Is(run.recvErr, flow.ErrMetadataRejected) {
+		t.Fatalf("receive err = %v, want a peer failure, not ErrMetadataRejected", run.recvErr)
+	}
+	if run.sendErr == nil {
+		t.Fatal("canceled sender reported success")
+	}
+	assertEmptyDir(t, out)
+}
+
+// racyGate records state in OnMetadata that ApproveMetadata reads; -race
+// verifies the happens-before between them.
+type racyGate struct {
+	*gateReceiver
+	seen string
+}
+
+func (r *racyGate) OnMetadata(m *transfer.Metadata) { r.seen = m.Name }
+
+func TestMetadataGate_OnMetadataHappensBeforeApprove(t *testing.T) {
+	payload := randomBytes(64 << 10)
+	meta := &transfer.Metadata{Name: "order.bin", Size: uint64(len(payload))}
+	var got string
+	var rg *racyGate
+	run := runGateWith(t, meta, bytes.NewReader(payload), t.TempDir(), func(g *gateReceiver) flow.Handler {
+		rg = &racyGate{gateReceiver: g}
+		g.approve = func(context.Context, *transfer.Metadata) error { got = rg.seen; return nil }
+		return rg
+	})
+	if run.sendErr != nil || run.recvErr != nil {
+		t.Fatalf("send=%v recv=%v", run.sendErr, run.recvErr)
+	}
+	if got != "order.bin" {
+		t.Fatalf("approver ran before OnMetadata: saw %q", got)
+	}
+}
+
+func TestMetadataGate_ApproverCannotAlterTransfer(t *testing.T) {
+	payload := randomBytes(600 << 10)
+	out := t.TempDir()
+	meta := &transfer.Metadata{Name: "real.bin", Size: uint64(len(payload))}
+	run := runGate(t, meta, bytes.NewReader(payload), out, func(_ context.Context, m *transfer.Metadata) error {
+		m.Size = 0
+		m.IsFolder = true
+		m.Name = "evil"
+		return nil
+	}, gateOpts{})
+	if run.sendErr != nil || run.recvErr != nil {
+		t.Fatalf("send=%v recv=%v", run.sendErr, run.recvErr)
+	}
+	if run.result.Metadata.Size != uint64(len(payload)) || run.result.Metadata.IsFolder {
+		t.Fatalf("receive metadata was altered: %+v", run.result.Metadata)
+	}
+	got, err := os.ReadFile(run.result.SavedPath)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("saved file mismatch: %v", err)
+	}
+}
+
+func TestMetadataGate_SenderLearnsDecline(t *testing.T) {
+	slow := &delayedReader{delay: 6 * time.Second, data: randomBytes(1000)}
+	cases := []struct {
+		name string
+		meta *transfer.Metadata
+		src  io.Reader
+	}{
+		{"zero byte", &transfer.Metadata{Name: "zero.bin", Size: 0}, bytes.NewReader(nil)},
+		{"stalled stream", &transfer.Metadata{Name: "stdin.bin", StreamMode: true}, slow},
+		{"normal", &transfer.Metadata{Name: "n.bin", Size: 2 << 20}, bytes.NewReader(randomBytes(2 << 20))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			run := runGate(t, tc.meta, tc.src, out, func(context.Context, *transfer.Metadata) error {
+				return errors.New("no thanks")
+			}, gateOpts{})
+			if !errors.Is(run.recvErr, flow.ErrMetadataRejected) {
+				t.Fatalf("receive err = %v", run.recvErr)
+			}
+			if run.sendErr == nil || !strings.Contains(run.sendErr.Error(), "receiver declined the transfer") {
+				t.Fatalf("sender error = %v, want it to say the receiver declined", run.sendErr)
+			}
+			for _, bad := range []string{"write failed", "finaliz"} {
+				if strings.Contains(run.sendErr.Error(), bad) {
+					t.Fatalf("sender error mentions %q: %v", bad, run.sendErr)
+				}
+			}
+			assertEmptyDir(t, out)
+		})
+	}
+}
+
+// delayedReader returns no data until delay has passed since the first Read.
+type delayedReader struct {
+	delay time.Duration
+	data  []byte
+	start time.Time
+	done  bool
+}
+
+func (d *delayedReader) Read(p []byte) (int, error) {
+	if d.start.IsZero() {
+		d.start = time.Now()
+	}
+	if wait := d.delay - time.Since(d.start); wait > 0 {
+		time.Sleep(wait)
+	}
+	if d.done {
+		return 0, io.EOF
+	}
+	d.done = true
+	return copy(p, d.data), nil
 }

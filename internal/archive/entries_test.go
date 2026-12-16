@@ -180,29 +180,55 @@ func TestEntriesLazyOpenOrderAndOnce(t *testing.T) {
 
 func TestEntriesValidation(t *testing.T) {
 	ok := func(name string) Entry { return memEntry(name, []byte("x"), time.Time{}) }
+	// Unique names, so only the count check can reject them.
 	tooMany := make([]Entry, maxEntries+1)
 	for i := range tooMany {
-		tooMany[i] = ok("f")
+		tooMany[i] = ok(fmt.Sprintf("f%d", i))
+	}
+	// Files alone fit, but files plus implied directories exceed the cap.
+	tooManyWithDirs := make([]Entry, maxEntries-1)
+	for i := range tooManyWithDirs {
+		tooManyWithDirs[i] = ok(fmt.Sprintf("d%d/f", i))
 	}
 	cases := map[string][]Entry{
-		"empty list":     nil,
-		"empty name":     {ok("")},
-		"absolute":       {ok("/etc/passwd")},
-		"dotdot":         {ok("../x")},
-		"dotdot middle":  {ok("a/../b")},
-		"unclean":        {ok("a//b")},
-		"trailing slash": {ok("a/")},
-		"dot":            {ok("./a")},
-		"nul":            {ok("a\x00b")},
-		"backslash":      {ok(`a\b`)},
-		"duplicate":      {ok("a"), ok("a")},
-		"file then dir":  {ok("a"), ok("a/b")},
-		"dir then file":  {ok("a/b"), ok("a")},
-		"negative size":  {{Name: "a", Size: -1, Open: ok("a").Open}},
-		"nil open":       {{Name: "a", Size: 1}},
-		"too many":       tooMany,
-		"too deep":       {ok(strings.Repeat("d/", maxPathDepth) + "f")},
-		"too long":       {ok(strings.Repeat("a", maxPathLen+1))},
+		"empty list":         nil,
+		"empty name":         {ok("")},
+		"absolute":           {ok("/etc/passwd")},
+		"dotdot":             {ok("../x")},
+		"dotdot middle":      {ok("a/../b")},
+		"unclean":            {ok("a//b")},
+		"trailing slash":     {ok("a/")},
+		"dot":                {ok("./a")},
+		"nul":                {ok("a\x00b")},
+		"backslash":          {ok(`a\b`)},
+		"duplicate":          {ok("a"), ok("a")},
+		"file then dir":      {ok("a"), ok("a/b")},
+		"dir then file":      {ok("a/b"), ok("a")},
+		"negative size":      {{Name: "a", Size: -1, Open: ok("a").Open}},
+		"nil open":           {{Name: "a", Size: 1}},
+		"too many with dirs": tooManyWithDirs,
+		"fold case file":     {ok("Readme"), ok("README")},
+		"fold dir vs file":   {ok("docs"), ok("Docs/x")},
+		"fold dir prefix":    {ok("Dir/x"), ok("dir/y2")},
+		"fold nfc":           {ok("caf\u00e9"), ok("cafe\u0301")},
+		"fold dir file":      {ok("Dir/x"), ok("dir")},
+		"win CON":            {ok("con")},
+		"win ext":            {ok("dir/Nul.txt")},
+		"win aux dir":        {ok("AUX/x")},
+		"win COM1":           {ok("com1.log")},
+		"win LPT9":           {ok("LPT9")},
+		"win lt":             {ok("a<b")},
+		"win colon":          {ok("a:b")},
+		"win quote":          {ok(`a"b`)},
+		"win pipe":           {ok("a|b")},
+		"win question":       {ok("a?b")},
+		"win star":           {ok("a*b")},
+		"win control":        {ok("a\x1fb")},
+		"win trailing dot":   {ok("dir./x")},
+		"win trailing sp":    {ok("a ")},
+		"too many":           tooMany,
+		"too deep":           {ok(strings.Repeat("d/", maxPathDepth) + "f")},
+		"too long":           {ok(strings.Repeat("a", maxPathLen+1))},
 	}
 	for name, entries := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -212,10 +238,10 @@ func TestEntriesValidation(t *testing.T) {
 			}
 		})
 	}
-	// Case-differing names are distinct.
-	r, _, err := NewTarReaderFromEntries([]Entry{ok("a"), ok("A")})
+	// Names that merely resemble reserved ones are fine.
+	r, _, err := NewTarReaderFromEntries([]Entry{ok("console"), ok("COM10"), ok("com0"), ok("a.b")})
 	if err != nil {
-		t.Fatalf("case-differing names rejected: %v", err)
+		t.Fatalf("valid names rejected: %v", err)
 	}
 	r.Close()
 }

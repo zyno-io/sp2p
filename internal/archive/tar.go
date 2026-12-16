@@ -14,6 +14,9 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/zyno-io/sp2p/internal/fileutil"
 )
 
@@ -82,8 +85,11 @@ func NewTarReaderFromEntries(entries []Entry) (*TarReader, TarInfo, error) {
 	var items []item
 	var info TarInfo
 	files := make(map[string]bool, len(entries))
-	dirs := make(map[string]bool)
+	dirs := make(map[string]string) // folded -> spelling used
 	total := 0
+	// Names that differ only by case or Unicode normalization collide on
+	// case-insensitive and normalizing filesystems, so compare folded forms.
+	folder := cases.Fold()
 
 	add := func(it item) error {
 		total++
@@ -116,22 +122,27 @@ func NewTarReaderFromEntries(entries []Entry) (*TarReader, TarInfo, error) {
 		if e.Open == nil {
 			return nil, TarInfo{}, fmt.Errorf("archive entry %q has no Open function", e.Name)
 		}
-		if files[e.Name] || dirs[e.Name] {
+		key := foldName(folder, e.Name)
+		if files[key] || dirs[key] != "" {
 			return nil, TarInfo{}, fmt.Errorf("duplicate or conflicting archive entry %q", e.Name)
 		}
-		files[e.Name] = true
+		files[key] = true
 
 		// Implicit parent directories, outermost first.
 		parts := strings.Split(e.Name, "/")
 		for j := 1; j < len(parts); j++ {
 			dir := strings.Join(parts[:j], "/")
-			if files[dir] {
+			dkey := foldName(folder, dir)
+			if files[dkey] {
 				return nil, TarInfo{}, fmt.Errorf("archive entry %q conflicts with file %q", e.Name, dir)
 			}
-			if dirs[dir] {
+			if spelled, seen := dirs[dkey]; seen {
+				if spelled != dir {
+					return nil, TarInfo{}, fmt.Errorf("archive entry %q: directory %q collides with %q when case or Unicode form is ignored", e.Name, dir, spelled)
+				}
 				continue
 			}
-			dirs[dir] = true
+			dirs[dkey] = dir
 			h := tar.Header{Typeflag: tar.TypeDir, Name: dir, Mode: 0o755, ModTime: e.ModTime}
 			if err := add(item{header: h}); err != nil {
 				return nil, TarInfo{}, err
@@ -212,7 +223,41 @@ func validateEntryName(name string) error {
 	if pathDepth(name) > maxPathDepth {
 		return fmt.Errorf("archive entry name %q too deep (max depth %d)", name, maxPathDepth)
 	}
+	for _, part := range strings.Split(name, "/") {
+		if err := validateWindowsSegment(part); err != nil {
+			return fmt.Errorf("archive entry name %q: %w", name, err)
+		}
+	}
 	return validateTarPath(name)
+}
+
+// foldName returns name's NFC form with case folded, for collision checks.
+func foldName(f cases.Caser, name string) string {
+	return norm.NFC.String(f.String(norm.NFC.String(name)))
+}
+
+var windowsReserved = map[string]bool{"CON": true, "PRN": true, "AUX": true, "NUL": true}
+
+// validateWindowsSegment rejects path segments that cannot be created on
+// Windows, so one archive extracts the same everywhere.
+func validateWindowsSegment(seg string) error {
+	for _, r := range seg {
+		if r < 0x20 || strings.ContainsRune(`<>:"|?*`, r) {
+			return fmt.Errorf("segment %q contains a character not allowed on Windows", seg)
+		}
+	}
+	if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+		return fmt.Errorf("segment %q ends with a dot or space", seg)
+	}
+	stem, _, _ := strings.Cut(seg, ".")
+	stem = strings.ToUpper(strings.TrimRight(stem, " "))
+	if windowsReserved[stem] {
+		return fmt.Errorf("segment %q is a reserved Windows device name", seg)
+	}
+	if len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && stem[3] >= '1' && stem[3] <= '9' {
+		return fmt.Errorf("segment %q is a reserved Windows device name", seg)
+	}
+	return nil
 }
 
 // NewStreamingTarReader walks the selected paths as the archive is read.
