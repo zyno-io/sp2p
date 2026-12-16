@@ -27,7 +27,7 @@ async function maybeConfirmBrowserDownload(page: { locator: (selector: string) =
 
 // ── Browser → Browser ───────────────────────────────────────────────────────
 
-test("sender removes the one-use share section before WebRTC negotiation finishes", async ({ browser }) => {
+test("sender hides the share section before WebRTC negotiation finishes", async ({ browser }) => {
   const sender = await browser.newPage();
   const receiver = await browser.newPage();
   // Hold offer creation after the receiver joins, proving removal does not
@@ -45,7 +45,7 @@ test("sender removes the one-use share section before WebRTC negotiation finishe
     await receiver.goto(`/r#${code}`);
     await receiver.locator(".confirm-btn").click();
     await expect(sender.locator(".step-p2p")).toContainText("Creating connection offer");
-    await expect(sender.locator(".share-display")).toHaveCount(0);
+    await expect(sender.locator(".share-display")).toBeHidden();
     await expect(sender.locator(".qr-overlay")).toHaveCount(0);
     await expect(sender.locator(".step-transfer")).not.toHaveClass(/step-active/);
   } finally {
@@ -158,7 +158,7 @@ test("active browser transfer removes commands and reports sending and connectio
     await receiver.locator(".confirm-btn").click();
     await receiver.waitForFunction(() => typeof (window as any).__releaseSink === "function");
     await expect(sender.locator(".status-text")).toHaveText("Sending file...");
-    await expect(sender.locator(".share-display")).toHaveCount(0);
+    await expect(sender.locator(".share-display")).toBeHidden();
     await expect(receiver.locator(".confirm-transfer, .confirm-cli, .confirm-curl, .confirm-wget, .confirm-powershell")).toHaveCount(0);
     const observed: string[] = await receiver.evaluate(() => (window as any).__p2pStages);
     expect(observed.some(stage => stage.includes("Establishing P2P connection —"))).toBe(true);

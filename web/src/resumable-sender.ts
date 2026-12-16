@@ -107,6 +107,14 @@ export class ResumableSender {
   private onState: ((s: ReconnectState) => void) | undefined;
   private resolveWait: ((v: { client: SignalClient; envelope: Envelope }) => void) | undefined;
   private rejectWait: ((e: Error) => void) | undefined;
+  // Re-arm state: the link is waiting again but waitForPeer has not been
+  // called yet. A peer that joins in that gap, or a terminal error, is kept
+  // for the next waitForPeer.
+  private holding = false;
+  private resolveRearm: (() => void) | undefined;
+  private rejectRearm: ((e: Error) => void) | undefined;
+  private heldPeer: { client: SignalClient; envelope: Envelope } | undefined;
+  private heldError: Error | undefined;
   private attached: { client: SignalClient; handlers: [string, (env: Envelope) => void][] } | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private pongTimer: ReturnType<typeof setTimeout> | undefined;
@@ -165,6 +173,9 @@ export class ResumableSender {
 
   get resumable(): boolean { return !!this.token; }
 
+  // A paired link can be re-armed only when a resume token exists.
+  get canRearm(): boolean { return !!this.token && !this.disposed; }
+
   setFileInfo(payload: unknown): void {
     this.fileInfo = payload;
     this._client.send("file-info", payload);
@@ -173,6 +184,26 @@ export class ResumableSender {
   waitForPeer(
     onState: (s: ReconnectState) => void,
   ): Promise<{ client: SignalClient; envelope: Envelope }> {
+    if (this.heldError) {
+      const err = this.heldError;
+      this.heldError = undefined;
+      return Promise.reject(err);
+    }
+    if (this.heldPeer) {
+      const peer = this.heldPeer;
+      this.heldPeer = undefined;
+      return Promise.resolve(peer);
+    }
+    if (this.holding) {
+      // Adopt the wait a re-arm already started.
+      if (this.resolveWait) return Promise.reject(new Error("Already waiting for a receiver"));
+      this.holding = false;
+      this.onState = onState;
+      return new Promise((resolve, reject) => {
+        this.resolveWait = resolve;
+        this.rejectWait = reject;
+      });
+    }
     if (this.waiting) return Promise.reject(new Error("Already waiting for a receiver"));
     this.waiting = true;
     this.onState = onState;
@@ -201,6 +232,36 @@ export class ResumableSender {
     });
   }
 
+  // Abandon the current (paired) socket without ending the link, then resume
+  // on a new socket with the same session ID and a fresh pairing slot. The
+  // returned promise resolves once the link is waiting again; call waitForPeer
+  // next. Rejects with the reconnect loop's terminal errors (expired, closed).
+  rearm(onState?: (s: ReconnectState) => void): Promise<void> {
+    if (!this.token) return Promise.reject(new Error("This link cannot be re-armed"));
+    if (this.disposed) return Promise.reject(new Error("Connection closed while waiting for peer-joined"));
+    if (this.waiting || this.holding) return Promise.reject(new Error("Already waiting for a receiver"));
+    this.heldPeer = this.heldError = undefined;
+    this.waiting = true;
+    this.holding = true;
+    this.reconnecting = true;
+    this.onState = onState;
+    // No close message: the server must treat this as a plain socket drop.
+    this._client.close();
+    return new Promise((resolve, reject) => {
+      this.resolveRearm = resolve;
+      this.rejectRearm = reject;
+      if (this.linkExpiresAtMs > 0) {
+        const ms = this.linkExpiresAt - Date.now();
+        if (ms <= 0) { this.fail(new Error("This link has expired.")); return; }
+        this.expiryTimer = setTimeout(() => this.fail(new Error("This link has expired.")), Math.min(ms, MAX_TIMER_MS));
+      }
+      window.addEventListener("online", this.onOnline);
+      document.addEventListener("visibilitychange", this.onVisible);
+      this.listenersInstalled = true;
+      void this.reconnectLoop(true);
+    });
+  }
+
   // Best-effort explicit end of the link.
   closeLink(reason: "cancel" | "done"): void {
     if (!this.token) return;
@@ -210,7 +271,10 @@ export class ResumableSender {
   // Stop everything and close the current client.
   dispose(): void {
     this.disposed = true;
+    const rejectRearm = this.rejectRearm;
+    this.resolveRearm = this.rejectRearm = undefined;
     this.stopWaiting();
+    rejectRearm?.(new Error("Connection closed while waiting for peer-joined"));
     this.sleepWake?.();
     this._client.close();
   }
@@ -305,14 +369,15 @@ export class ResumableSender {
     });
   }
 
-  private async reconnectLoop(): Promise<void> {
+  private async reconnectLoop(immediate = false): Promise<void> {
     let delay = BACKOFF_START_MS;
     while (this.waiting && !this.disposed) {
       if (this.linkExpiresAtMs > 0 && Date.now() >= this.linkExpiresAt) {
         this.fail(new Error("This link has expired."));
         return;
       }
-      await this.sleep(delay * (0.5 + Math.random() * 0.5));
+      if (immediate) immediate = false;
+      else await this.sleep(delay * (0.5 + Math.random() * 0.5));
       if (!this.waiting || this.disposed) return;
       let client: SignalClient | undefined;
       try {
@@ -335,6 +400,9 @@ export class ResumableSender {
         if (this.fileInfo !== undefined) client.send("file-info", this.fileInfo);
         this.startLiveness();
         this.onState?.("reconnected");
+        const resolveRearm = this.resolveRearm;
+        this.resolveRearm = this.rejectRearm = undefined;
+        resolveRearm?.();
         return;
       } catch (err) {
         client?.close();
@@ -353,6 +421,7 @@ export class ResumableSender {
 
   private stopWaiting(): void {
     this.waiting = false;
+    this.holding = false;
     this.reconnecting = false;
     this.detach();
     this.stopLiveness();
@@ -370,6 +439,13 @@ export class ResumableSender {
   private succeed(client: SignalClient, envelope: Envelope): void {
     if (!this.waiting) return;
     const resolve = this.resolveWait;
+    if (!resolve) {
+      // Re-armed and joined before waitForPeer was called.
+      this.stopWaiting();
+      this.onState = undefined;
+      this.heldPeer = { client, envelope };
+      return;
+    }
     this.stopWaiting();
     this.resolveWait = this.rejectWait = this.onState = undefined;
     resolve?.({ client, envelope });
@@ -377,9 +453,11 @@ export class ResumableSender {
 
   private fail(err: Error): void {
     if (!this.waiting) return;
-    const reject = this.rejectWait;
+    const reject = this.rejectWait ?? this.rejectRearm;
     this.stopWaiting();
     this.resolveWait = this.rejectWait = this.onState = undefined;
-    reject?.(err);
+    this.resolveRearm = this.rejectRearm = undefined;
+    if (reject) reject(err);
+    else this.heldError = err; // re-armed, waiting for waitForPeer to be called
   }
 }

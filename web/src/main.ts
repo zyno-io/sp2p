@@ -56,9 +56,22 @@ import {
 import { log } from "./log";
 import { createTar, type TarArchive } from "./tar";
 import { showQRModal, closeQRModal } from "./qr";
-import { ResumableSender, SignalError } from "./resumable-sender";
+import { ResumableSender, SignalError, type ReconnectState } from "./resumable-sender";
 
 const MULTI_FILE_ARCHIVE_NAME = "sp2p-received-folder.tar";
+
+// A failed pairing re-arms a resumable sender link this many times.
+const MAX_REARMS = 5;
+// A receiver whose peer's link can be re-armed retries its pairing this often.
+const MAX_RECEIVER_RETRIES = 2;
+const REARM_STATUS = "The receiver disconnected before the transfer started. Waiting for receiver… Keep this tab open.";
+const RECEIVER_RETRY_STATUS = "The connection dropped before the transfer started. Reconnecting…";
+// While the sender re-arms, its ID can be briefly absent or still occupied.
+const REJOIN_WINDOW_MS = 20_000;
+const REJOIN_POLL_MS = 2_000;
+
+// This side's user said no to the relay: retrying would only ask again.
+class RelayDeclinedLocallyError extends Error {}
 
 // Wait for a message type, but also race against server error messages
 // and peer disconnection so rejections are surfaced immediately instead
@@ -125,11 +138,18 @@ type JoinWait = "sender" | "lookup" | "network";
 // Connect and join. While the sender is reconnecting (its link is held, but
 // no one is attached), the server answers with a retryable error and closes
 // the socket, so each retry opens a fresh connection and re-sends the join.
+//
+// With `rejoin`, the receiver is retrying a pairing that just failed: the
+// sender is re-arming its link, so the ID may be briefly absent
+// (session_not_found) or still occupied by the torn-down pair
+// (session_full). Both are retried for REJOIN_WINDOW_MS.
 async function connectAndJoin(
   sessionId: string,
   onWaiting: (kind: JoinWait) => void,
+  opts: { rejoin?: boolean } = {},
 ): Promise<{ client: SignalClient; welcome: Envelope }> {
   const deadline = Date.now() + SENDER_RECONNECT_LIMIT_MS;
+  const rejoinDeadline = Date.now() + REJOIN_WINDOW_MS;
   let failureDelay = 2_000;
   let notFoundSince = 0;
   let connectFailSince = 0;
@@ -168,6 +188,12 @@ async function connectAndJoin(
         connectFailSince = 0;
         // session_not_found is retryable only when the server says so (it
         // does shortly after a restart, while links are being restored).
+        if (opts.rejoin && (err.code === "session_not_found" || err.code === "session_full")) {
+          if (Date.now() >= rejoinDeadline) throw err;
+          onWaiting("sender");
+          await sleep(REJOIN_POLL_MS);
+          continue;
+        }
         const retryable = err.code === "sender_reconnecting" ||
           (err.code === "session_not_found" && !!err.retryAfterMs);
         if (!retryable) throw err;
@@ -287,7 +313,7 @@ async function establishP2PWithRetry(
     await new Promise((r) => setTimeout(r, 0));
     if (!allowed) {
       sigClient.send("relay-denied", { reason: RELAY_DENIED_DECLINED });
-      throw new Error("P2P connection failed and relay was declined");
+      throw new RelayDeclinedLocallyError("P2P connection failed and relay was declined");
     }
     // Our own consent, but the peer may have declined while we were
     // prompting: check once more before committing to it.
@@ -666,9 +692,10 @@ async function initSend(): Promise<void> {
     show(stepsContainer);
 
     let sigClient: SignalClient | null = null;
-    let pc: RTCPeerConnection | null = null;
+    let pc = null as RTCPeerConnection | null;
     let sender: ResumableSender | null = null;
-    let paired = false;
+    // Set once the link has ended for good, by a completed handshake's done.
+    let linkDone = false;
     // Tab close before pairing ends the link instead of leaving it open.
     // A bfcache-bound page keeps its state; on restore the dead socket resumes.
     const onPageHide = (event: PageTransitionEvent) => { if (!event.persisted) sender?.closeLink("cancel"); };
@@ -735,69 +762,112 @@ async function initSend(): Promise<void> {
         qrBtn.addEventListener("click", () => showQRModal(shareUrlText));
       }
 
-      // Step 4: Wait for receiver.
-      setStepStatus($(".step-wait"), "active");
-      statusText.textContent = "Waiting for receiver... Keep this tab open.";
-      // A resumable link survives socket drops until it expires; against a
-      // server without resume, a dropped socket ends the wait as before.
-      const waiting = "Waiting for receiver... Keep this tab open.";
-      const peer = await sender.waitForPeer(state => {
+      // Steps 4-7: wait for a receiver, exchange keys, establish P2P, and
+      // confirm the channel. A pairing that fails before confirmation re-arms
+      // a resumable link (same ID and seed) so one bad joiner cannot burn it.
+      const verifyEl = $(".verify-code");
+      const p2pLabel = $(".step-p2p").textContent ?? "";
+      const serverWaiting = "Waiting for receiver... Keep this tab open.";
+      let rearms = 0;
+      const onWaitState = (state: ReconnectState) => {
         statusText.textContent = state === "reconnecting"
           ? "Reconnecting to the server… the link still works."
-          : waiting;
-      });
-      sigClient = peer.client;
-      paired = true;
-      window.removeEventListener("pagehide", onPageHide);
-      // Joining claims the one-use session; the code cannot admit another peer.
-      shareDisplay.remove();
-      statusText.textContent = "Exchanging encryption keys...";
-      closeQRModal();
-      setStepStatus($(".step-wait"), "done");
+          : rearms > 0 ? REARM_STATUS : serverWaiting;
+      };
+      const pairOnce = async (peer: { client: SignalClient; envelope: Envelope }) => {
+        const sigClient = peer.client;
+        // Key exchange.
+        // Pre-subscribe to "crypto" BEFORE generating keys so we don't miss
+        // the receiver's message if it arrives during key generation.
+        setStepStatus($(".step-crypto"), "active");
+        const cryptoPromise = waitForWithErrors(sigClient, "crypto");
+        cryptoPromise.catch(() => {});
+        log("generating X25519 key pair");
+        const kp = await generateKeyPair();
+        const myPub = await exportTransferPublicKey(kp.publicKey);
+        const cryptoMsg = await cryptoPromise;
+        const peerPub = base64ToBytes(cryptoMsg.payload.publicKey);
+        const protocol = transferProtocol(myPub, peerPub);
+        const { keys, kemCiphertext } = await deriveSenderKeys(
+          kp.privateKey, seedRaw, sessionId, myPub, peerPub, cryptoMsg.payload.mlkem768,
+        );
+        if (sigClient.peerLeft) throw new Error("Peer disconnected");
+        if (sigClient.closed) throw new Error("Signaling server disconnected");
+        sigClient.send("crypto", { publicKey: bytesToBase64(myPub), mlkem768: kemCiphertext, parallelWebRTC: true });
+        setStepStatus($(".step-crypto"), "done");
 
-      // Step 5: Key exchange.
-      // Pre-subscribe to "crypto" BEFORE generating keys so we don't miss
-      // the receiver's message if it arrives during key generation.
-      setStepStatus($(".step-crypto"), "active");
-      const cryptoPromise = waitForWithErrors(sigClient, "crypto");
-      log("generating X25519 key pair");
-      const kp = await generateKeyPair();
-      const myPub = await exportTransferPublicKey(kp.publicKey);
-      const cryptoMsg = await cryptoPromise;
-      const peerPub = base64ToBytes(cryptoMsg.payload.publicKey);
-      const protocol = transferProtocol(myPub, peerPub);
-      const { keys, kemCiphertext } = await deriveSenderKeys(
-        kp.privateKey, seedRaw, sessionId, myPub, peerPub, cryptoMsg.payload.mlkem768,
-      );
-      if (sigClient.peerLeft) throw new Error("Peer disconnected");
-      sigClient.send("crypto", { publicKey: bytesToBase64(myPub), mlkem768: kemCiphertext, parallelWebRTC: true });
-      setStepStatus($(".step-crypto"), "done");
+        // Show verification code so both sides can confirm the connection.
+        verifyEl.innerHTML = `Verify: <code>${keys.verifyCode}</code>`;
+        show(verifyEl);
 
-      // Show verification code so both sides can confirm the connection.
-      const verifyEl = $(".verify-code");
-      verifyEl.innerHTML = `Verify: <code>${keys.verifyCode}</code>`;
-      show(verifyEl);
+        // Establish WebRTC (with automatic retry on failure).
+        statusText.textContent = "";
+        setStepStatus($(".step-p2p"), "active");
+        const { dc, pc: peerConn } = await establishP2PWithRetry(
+          sigClient,
+          true,
+          serverIceServers,
+          serverTurnAvailable,
+          () => Promise.resolve(confirm(
+            "Direct P2P connection failed. Allow relaying encrypted data through the server?\n\n" +
+            "Your data remains end-to-end encrypted, but the relay server will see connection metadata."
+          )),
+          detail => { $(".step-p2p").textContent = `Establishing P2P connection — ${detail}`; },
+        );
+        pc = peerConn;
+        $(".step-p2p").textContent = "Establishing P2P connection — Authenticating peer";
 
-      // Step 6: Establish WebRTC (with automatic retry on failure).
-      statusText.textContent = "";
-      setStepStatus($(".step-p2p"), "active");
-      const { dc, pc: peerConn } = await establishP2PWithRetry(
-        sigClient,
-        true,
-        serverIceServers,
-        serverTurnAvailable,
-        () => Promise.resolve(confirm(
-          "Direct P2P connection failed. Allow relaying encrypted data through the server?\n\n" +
-          "Your data remains end-to-end encrypted, but the relay server will see connection metadata."
-        )),
-        detail => { $(".step-p2p").textContent = `Establishing P2P connection — ${detail}`; },
-      );
-      pc = peerConn;
-      $(".step-p2p").textContent = "Establishing P2P connection — Authenticating peer";
+        // All v3 peers authenticate the candidate before key confirmation.
+        log("authenticating and confirming data channel");
+        const extraBuffered = await confirmDataChannel(dc, keys, myPub, peerPub, true, protocol);
+        return { sigClient, cryptoMsg, protocol, keys, myPub, peerPub, dc, pc: peerConn, extraBuffered };
+      };
+      const mayRearm = (err: unknown): boolean =>
+        sender!.canRearm && rearms < MAX_REARMS &&
+        !(err instanceof RelayDeclinedLocallyError) &&
+        !(err instanceof SignalError && (err.code === "link_expired" || err.code === "link_closed"));
 
-      // Step 7: All v3 peers authenticate the candidate before key confirmation.
-      log("authenticating and confirming data channel");
-      const extraBuffered = await confirmDataChannel(dc, keys, myPub, peerPub, true, protocol);
+      let pairing: Awaited<ReturnType<typeof pairOnce>>;
+      for (;;) {
+        setStepStatus($(".step-wait"), "active");
+        statusText.textContent = rearms > 0 ? REARM_STATUS : serverWaiting;
+        // A resumable link survives socket drops until it expires; against a
+        // server without resume, a dropped socket ends the wait as before.
+        const peer = await sender.waitForPeer(onWaitState);
+        sigClient = peer.client;
+        window.removeEventListener("pagehide", onPageHide);
+        // Joining claims the session; no one else can join until it re-arms.
+        hide(shareDisplay);
+        statusText.textContent = "Exchanging encryption keys...";
+        closeQRModal();
+        setStepStatus($(".step-wait"), "done");
+        try {
+          pairing = await pairOnce(peer);
+          break;
+        } catch (err) {
+          if (!mayRearm(err)) throw err;
+          rearms++;
+          log(`pairing failed (${(err as Error).message}); re-arming link (${rearms}/${MAX_REARMS})`);
+          pc?.close();
+          pc = null;
+          setStepStatus($(".step-wait"), "active");
+          setStepStatus($(".step-crypto"), "pending");
+          setStepStatus($(".step-p2p"), "pending");
+          $(".step-p2p").textContent = p2pLabel;
+          hide(verifyEl);
+          verifyEl.innerHTML = "";
+          statusText.textContent = REARM_STATUS;
+          await sender.rearm(onWaitState);
+          sigClient = sender.client;
+          show(shareDisplay);
+          statusText.textContent = REARM_STATUS;
+          // Unpaired again: closing the tab cancels the link.
+          window.addEventListener("pagehide", onPageHide);
+        }
+      }
+      sigClient = pairing.sigClient;
+      const { cryptoMsg, protocol, keys, myPub, peerPub, dc, pc: peerPc, extraBuffered } = pairing;
+      pc = peerPc;
       log("key confirmation successful");
       log(usesHybrid(seedRaw) ? "authenticated hybrid key exchange: X25519 + ML-KEM-768" : "authenticated legacy key exchange: X25519");
       showProtocol(protocol);
@@ -807,7 +877,7 @@ async function initSend(): Promise<void> {
         keys.receiverToSender
       );
       const frameIO = protocol === 3 && cryptoMsg.payload.parallelWebRTC === true
-        ? await negotiateParallelWebRTC(dc, pc, enc, extraBuffered, keys, myPub, peerPub, true,
+        ? await negotiateParallelWebRTC(dc, peerPc, enc, extraBuffered, keys, myPub, peerPub, true,
           transferSize >= PARALLEL_MIN_BYTES ? PARALLEL_MAX_LANES : 1,
           detail => { $(".step-p2p").textContent = `Establishing P2P connection — ${detail}`; })
         : undefined;
@@ -815,7 +885,7 @@ async function initSend(): Promise<void> {
         dc,
         enc,
         extraBuffered,
-        pc.sctp?.maxMessageSize,
+        peerPc.sctp?.maxMessageSize,
         protocol,
         frameIO,
       );
@@ -828,15 +898,16 @@ async function initSend(): Promise<void> {
       // Close signaling — no longer needed after P2P + key confirmation.
       log("closing signaling connection (P2P established)");
       sender.closeLink("done");
+      linkDone = true;
       sigClient.close();
 
       // Start heartbeat for peer liveness detection over P2P.
       transport.startHeartbeat(() => pc?.close());
       const connectionCount = frameIO?.diagnostics().connections ?? 1;
       const connectionDetail = connectionCount > 1 ? `, ${connectionCount} connections` : "";
-      const stopDiagnostics = monitorTransfer(pc, transport, relay => {
+      const stopDiagnostics = monitorTransfer(peerPc, transport, relay => {
         $(".step-p2p").textContent = relay ? `Connected via WebRTC (TURN relay${connectionDetail})` : `P2P connected via WebRTC (direct${connectionDetail})`;
-      }, frameIO?.peerConnections() ?? [pc]);
+      }, frameIO?.peerConnections() ?? [peerPc]);
 
       // Best-effort cancel on tab close.
       const onBeforeUnload = () => { transport.sendCancel(); };
@@ -891,7 +962,7 @@ async function initSend(): Promise<void> {
       showError(stepsContainer, (err as Error).message);
     } finally {
       window.removeEventListener("pagehide", onPageHide);
-      if (!paired) sender?.closeLink("cancel");
+      if (!linkDone) sender?.closeLink("cancel");
       pc?.close();
       sender?.dispose();
       sigClient?.close();
@@ -953,8 +1024,8 @@ async function initReceive(): Promise<void> {
   // Clear the hash from URL immediately for security.
   history.replaceState(null, "", location.pathname);
 
-  let sigClient: SignalClient | null = null;
-  let pc: RTCPeerConnection | null = null;
+  let sigClient = null as SignalClient | null;
+  let pc = null as RTCPeerConnection | null;
 
   try {
     const { sessionId, seed: seedEncoded } = parseCode(hash);
@@ -1027,72 +1098,127 @@ async function initReceive(): Promise<void> {
     confirmContainer.remove();
     show(stepsContainer);
 
-    // Join session and wait for welcome (or error).
-    const joined = await connectAndJoin(sessionId, kind => {
-      statusText.textContent = kind === "lookup"
-        ? "Looking for the sender… waiting."
-        : kind === "network"
-          ? "Can't reach the server… retrying."
-          : "The sender is reconnecting… waiting.";
-    });
-    sigClient = joined.client;
-    statusText.textContent = "";
-    setStepStatus($(".step-connect"), "done");
-    setStepStatus($(".step-join"), "active");
-    const welcomeEnv = joined.welcome;
-    const receiverIceServers: ICEServerConfig[] | undefined = welcomeEnv.payload?.iceServers;
-    const receiverTurnAvailable: boolean = !!welcomeEnv.payload?.turnAvailable;
-    log(`joined session: ${receiverIceServers?.length ?? 0} ICE servers, TURN available: ${receiverTurnAvailable}`);
-    setStepStatus($(".step-join"), "done");
-
-    // Key exchange.
-    // Pre-subscribe to "crypto" BEFORE generating keys so we don't miss
-    // the sender's message if it arrives during key generation.
-    setStepStatus($(".step-crypto"), "active");
-    const cryptoPromise = waitForWithErrors(sigClient, "crypto");
-    log("generating X25519 key pair");
-    const kp = await generateKeyPair();
-    const myPub = await exportTransferPublicKey(kp.publicKey);
-    const kemKeyPair = generateKEMKeyPair(seedRaw);
-    sigClient.send("crypto", {
-      publicKey: bytesToBase64(myPub),
-      mlkem768: kemKeyPair && bytesToBase64(kemKeyPair.publicKey),
-      parallelWebRTC: true,
-    });
-
-    const cryptoMsg = await cryptoPromise;
-    const peerPub = base64ToBytes(cryptoMsg.payload.publicKey);
-    const protocol = transferProtocol(peerPub, myPub);
-    const keys = await deriveReceiverKeys(
-      kp.privateKey, seedRaw, sessionId, peerPub, myPub, kemKeyPair, cryptoMsg.payload.mlkem768,
-    );
-    if (sigClient.peerLeft) throw new Error("Peer disconnected");
-    setStepStatus($(".step-crypto"), "done");
-
-    // Show verification code so both sides can confirm the connection.
+    // Join, exchange keys, establish P2P, and confirm the channel. When the
+    // sender's link can be re-armed (peerResumable), a pairing that drops
+    // before confirmation is retried: the sender re-arms the same link.
     const verifyEl = $(".verify-code");
-    verifyEl.innerHTML = `Verify: <code>${keys.verifyCode}</code>`;
-    show(verifyEl);
+    const p2pLabel = $(".step-p2p").textContent ?? "";
+    let retries = 0;
+    let peerResumable = false;
+    let stage: "keys" | "p2p" | "confirm" = "keys";
+    const retryable = (err: Error): boolean => {
+      if (!peerResumable || retries >= MAX_RECEIVER_RETRIES) return false;
+      if (err instanceof RelayDeclinedLocallyError || /declined/i.test(err.message)) return false;
+      if (err instanceof SignalError) return false;
+      if (stage === "keys") {
+        return /^(Peer disconnected|Signaling server disconnected|Connection closed|Timeout waiting for crypto)/.test(err.message);
+      }
+      if (stage === "confirm") return !/Key confirmation failed|Candidate|Invalid/.test(err.message);
+      return true;
+    };
+    const pairOnce = async (rejoin: boolean) => {
+      stage = "keys";
+      peerResumable = false; // errors before this attempt's welcome never retry
+      // Join session and wait for welcome (or error).
+      const joined = await connectAndJoin(sessionId, kind => {
+        statusText.textContent = rejoin && kind !== "network"
+          ? RECEIVER_RETRY_STATUS
+          : kind === "lookup"
+            ? "Looking for the sender… waiting."
+            : kind === "network"
+              ? "Can't reach the server… retrying."
+              : "The sender is reconnecting… waiting.";
+      }, { rejoin });
+      sigClient = joined.client;
+      peerResumable = !!joined.welcome.payload?.peerResumable;
+      statusText.textContent = "";
+      setStepStatus($(".step-connect"), "done");
+      setStepStatus($(".step-join"), "active");
+      const welcomeEnv = joined.welcome;
+      const receiverIceServers: ICEServerConfig[] | undefined = welcomeEnv.payload?.iceServers;
+      const receiverTurnAvailable: boolean = !!welcomeEnv.payload?.turnAvailable;
+      log(`joined session: ${receiverIceServers?.length ?? 0} ICE servers, TURN available: ${receiverTurnAvailable}`);
+      setStepStatus($(".step-join"), "done");
 
-    // Establish WebRTC (with automatic retry on failure).
-    setStepStatus($(".step-p2p"), "active");
-    const { dc, pc: peerConn } = await establishP2PWithRetry(
-      sigClient,
-      false,
-      receiverIceServers,
-      receiverTurnAvailable,
-      () => Promise.resolve(confirm(
-        "Direct P2P connection failed. Allow relaying encrypted data through the server?\n\n" +
-        "Your data remains end-to-end encrypted, but the relay server will see connection metadata."
-      )),
-      detail => { $(".step-p2p").textContent = `Establishing P2P connection — ${detail}`; },
-    );
-    pc = peerConn;
-    $(".step-p2p").textContent = "Establishing P2P connection — Authenticating peer";
+      // Key exchange.
+      // Pre-subscribe to "crypto" BEFORE generating keys so we don't miss
+      // the sender's message if it arrives during key generation.
+      setStepStatus($(".step-crypto"), "active");
+      const cryptoPromise = waitForWithErrors(sigClient, "crypto");
+      cryptoPromise.catch(() => {});
+      log("generating X25519 key pair");
+      const kp = await generateKeyPair();
+      const myPub = await exportTransferPublicKey(kp.publicKey);
+      const kemKeyPair = generateKEMKeyPair(seedRaw);
+      sigClient.send("crypto", {
+        publicKey: bytesToBase64(myPub),
+        mlkem768: kemKeyPair && bytesToBase64(kemKeyPair.publicKey),
+        parallelWebRTC: true,
+      });
 
-    // All v3 peers authenticate the candidate before key confirmation.
-    log("authenticating and confirming data channel");
-    const extraBuffered = await confirmDataChannel(dc, keys, peerPub, myPub, false, protocol);
+      const cryptoMsg = await cryptoPromise;
+      const peerPub = base64ToBytes(cryptoMsg.payload.publicKey);
+      const protocol = transferProtocol(peerPub, myPub);
+      const keys = await deriveReceiverKeys(
+        kp.privateKey, seedRaw, sessionId, peerPub, myPub, kemKeyPair, cryptoMsg.payload.mlkem768,
+      );
+      if (sigClient.peerLeft) throw new Error("Peer disconnected");
+      if (sigClient.closed) throw new Error("Signaling server disconnected");
+      setStepStatus($(".step-crypto"), "done");
+
+      // Show verification code so both sides can confirm the connection.
+      verifyEl.innerHTML = `Verify: <code>${keys.verifyCode}</code>`;
+      show(verifyEl);
+
+      // Establish WebRTC (with automatic retry on failure).
+      stage = "p2p";
+      setStepStatus($(".step-p2p"), "active");
+      const { dc, pc: peerConn } = await establishP2PWithRetry(
+        sigClient,
+        false,
+        receiverIceServers,
+        receiverTurnAvailable,
+        () => Promise.resolve(confirm(
+          "Direct P2P connection failed. Allow relaying encrypted data through the server?\n\n" +
+          "Your data remains end-to-end encrypted, but the relay server will see connection metadata."
+        )),
+        detail => { $(".step-p2p").textContent = `Establishing P2P connection — ${detail}`; },
+      );
+      pc = peerConn;
+      $(".step-p2p").textContent = "Establishing P2P connection — Authenticating peer";
+
+      // All v3 peers authenticate the candidate before key confirmation.
+      stage = "confirm";
+      log("authenticating and confirming data channel");
+      const extraBuffered = await confirmDataChannel(dc, keys, peerPub, myPub, false, protocol);
+      return { cryptoMsg, protocol, keys, myPub, peerPub, dc, pc: peerConn, extraBuffered };
+    };
+    let pairing: Awaited<ReturnType<typeof pairOnce>>;
+    for (let rejoin = false; ; rejoin = true) {
+      try {
+        pairing = await pairOnce(rejoin);
+        break;
+      } catch (err) {
+        if (!retryable(err as Error)) throw err;
+        retries++;
+        log(`pairing failed (${(err as Error).message}); rejoining (${retries}/${MAX_RECEIVER_RETRIES})`);
+        pc?.close();
+        pc = null;
+        sigClient?.close();
+        sigClient = null;
+        setStepStatus($(".step-connect"), "active");
+        setStepStatus($(".step-join"), "pending");
+        setStepStatus($(".step-crypto"), "pending");
+        setStepStatus($(".step-p2p"), "pending");
+        $(".step-p2p").textContent = p2pLabel;
+        hide(verifyEl);
+        verifyEl.innerHTML = "";
+        statusText.textContent = RECEIVER_RETRY_STATUS;
+      }
+    }
+    const { cryptoMsg, protocol, keys, myPub, peerPub, dc, pc: peerPc, extraBuffered } = pairing;
+    pc = peerPc;
+    const sigClientFinal = sigClient!;
     log("key confirmation successful");
     log(usesHybrid(seedRaw) ? "authenticated hybrid key exchange: X25519 + ML-KEM-768" : "authenticated legacy key exchange: X25519");
     showProtocol(protocol);
@@ -1102,14 +1228,14 @@ async function initReceive(): Promise<void> {
       keys.senderToReceiver
     );
     const frameIO = protocol === 3 && cryptoMsg.payload.parallelWebRTC === true
-      ? await negotiateParallelWebRTC(dc, pc, enc, extraBuffered, keys, peerPub, myPub, false, PARALLEL_MAX_LANES,
+      ? await negotiateParallelWebRTC(dc, peerPc, enc, extraBuffered, keys, peerPub, myPub, false, PARALLEL_MAX_LANES,
         detail => { $(".step-p2p").textContent = `Establishing P2P connection — ${detail}`; })
       : undefined;
     const transport = new DataChannelTransport(
       dc,
       enc,
       extraBuffered,
-      pc.sctp?.maxMessageSize,
+      peerPc.sctp?.maxMessageSize,
       protocol,
       frameIO,
     );
@@ -1121,15 +1247,15 @@ async function initReceive(): Promise<void> {
 
     // Close signaling — no longer needed after P2P + key confirmation.
     log("closing signaling connection (P2P established)");
-    sigClient.close();
+    sigClientFinal.close();
 
     // Start heartbeat for peer liveness detection over P2P.
     transport.startHeartbeat(() => pc?.close());
     const connectionCount = frameIO?.diagnostics().connections ?? 1;
     const connectionDetail = connectionCount > 1 ? `, ${connectionCount} connections` : "";
-    const stopDiagnostics = monitorTransfer(pc, transport, relay => {
+    const stopDiagnostics = monitorTransfer(peerPc, transport, relay => {
       $(".step-p2p").textContent = relay ? `Connected via WebRTC (TURN relay${connectionDetail})` : `P2P connected via WebRTC (direct${connectionDetail})`;
-    }, frameIO?.peerConnections() ?? [pc]);
+    }, frameIO?.peerConnections() ?? [peerPc]);
 
     // Best-effort cancel on tab close.
     const onBeforeUnload = () => { transport.sendCancel(); };
