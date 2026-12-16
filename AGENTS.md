@@ -4,7 +4,8 @@
 
 - `cmd/sp2p/` and `cmd/sp2p-server/` contain CLI and signaling-server entrypoints.
 - `internal/` holds flat Go packages: `flow` orchestrates transfers, `conn` manages transports, and `crypto`, `transfer`, `archive`, and `server` implement core behavior. One deliberate exception: `internal/testturn/testturnd/` is a small test-only STUN/TURN server binary nested under the only library (`internal/testturn`) it wraps, since it is built directly by CI workflows or browser test setup and never by the Makefile or `.goreleaser.yaml` — see `docs/testing.md`'s engine discovery and TURN relay sections.
-- `appcore/` is the gomobile-safe Go facade the native apps call (first-party only, no API stability); `scripts/apps/` builds its xcframework and AAR.
+- `appcore/` is the gomobile-safe Go facade the native apps call (first-party only, no API stability); `scripts/apps/` builds its xcframework and AAR and checks the nested app modules (`check-modules.sh`).
+- `apps/desktop/` is the Wails v3 desktop app: its own `go.mod`, imports only `appcore`, frontend in `apps/desktop/frontend/`, CGO on macOS only (the Windows build is CGO-free). Service tests: `cd apps/desktop && go test -race ./internal/...`; see `apps/desktop/README.md`.
 - `web/src/` contains vanilla TypeScript; HTML/CSS assets live in `web/`. Generated `web/dist/` assets are embedded in the server.
 - Go tests accompany packages; integration tests live in `internal/`, Playwright tests in `web/tests/`, and documentation in `docs/` and `man/`.
 
@@ -22,7 +23,7 @@ Use the Go version in `go.mod` and Node.js 26. Install frontend dependencies wit
 
 ## Coding Style & Naming Conventions
 
-Format Go with `gofmt` and check it with `go vet ./...`. Follow existing TypeScript style: two-space indentation, semicolons, and vanilla DOM APIs. Start source files with `// SPDX-License-Identifier: MIT`. The CLI and server stay `CGO_ENABLED=0`; only the apps (gomobile bindings, the macOS desktop shell) need CGO, and nothing outside `appcore` may import `golang.org/x/mobile`. Pass contexts explicitly and wrap errors with `fmt.Errorf("context: %w", err)`. Assign awaited results to named locals before further operations.
+Format Go with `gofmt` and check it with `go vet ./...`. Follow existing TypeScript style: two-space indentation, semicolons, and vanilla DOM APIs. Start source files with `// SPDX-License-Identifier: MIT`. The CLI and server stay `CGO_ENABLED=0`; only the apps (gomobile bindings, the macOS desktop shell) need CGO (the Windows desktop build is CGO-free), and nothing outside `appcore` may import `golang.org/x/mobile`. Pass contexts explicitly and wrap errors with `fmt.Errorf("context: %w", err)`. Assign awaited results to named locals before further operations.
 
 ## Testing Guidelines
 
