@@ -30,6 +30,7 @@ type TestVectors struct {
 	Confirmation  ConfirmationVector  `json:"confirmation"`
 	EncFrames     []FrameVector       `json:"encryptedFrames"`
 	FileInfo      FileInfoVector      `json:"fileInfo"`
+	FileInfoPQC   FileInfoVector      `json:"fileInfoPqc"` // 32-byte (pqc1.) seed
 }
 
 type FileInfoVector struct {
@@ -252,6 +253,23 @@ func TestGenerateVectors(t *testing.T) {
 		DerivedKeyHex: hex.EncodeToString(fileInfoKey),
 	}
 
+	pqcSeed := sha256Sum("sp2p-test-fileinfo-seed-pqc1")[:hybridSeedBytes]
+	pqcPlaintext := []byte(`{"name":"photos","size":987654321,"isFolder":true,"fileCount":42}`)
+	pqcEncrypted, err := EncryptFileInfo(pqcSeed, pqcPlaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqcKey, err := deriveFileInfoKey(pqcSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.FileInfoPQC = FileInfoVector{
+		SeedHex:       hex.EncodeToString(pqcSeed),
+		PlaintextHex:  hex.EncodeToString(pqcPlaintext),
+		EncryptedHex:  hex.EncodeToString(pqcEncrypted),
+		DerivedKeyHex: hex.EncodeToString(pqcKey),
+	}
+
 	// Write JSON.
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -422,43 +440,44 @@ func TestVerifyVectors(t *testing.T) {
 		}
 	})
 
-	t.Run("fileInfo", func(t *testing.T) {
-		fi := v.FileInfo
-		seed := hexDec(fi.SeedHex)
-		expectedPlaintext := hexDec(fi.PlaintextHex)
-		encrypted := hexDec(fi.EncryptedHex)
+	for name, fi := range map[string]FileInfoVector{"fileInfo": v.FileInfo, "fileInfoPqc": v.FileInfoPQC} {
+		t.Run(name, func(t *testing.T) {
+			seed := hexDec(fi.SeedHex)
+			expectedPlaintext := hexDec(fi.PlaintextHex)
+			encrypted := hexDec(fi.EncryptedHex)
 
-		// Verify key derivation.
-		key, err := deriveFileInfoKey(seed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if hex.EncodeToString(key) != fi.DerivedKeyHex {
-			t.Errorf("derived key mismatch: got %x, want %s", key, fi.DerivedKeyHex)
-		}
+			// Verify key derivation.
+			key, err := deriveFileInfoKey(seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hex.EncodeToString(key) != fi.DerivedKeyHex {
+				t.Errorf("derived key mismatch: got %x, want %s", key, fi.DerivedKeyHex)
+			}
 
-		// Verify decryption of the Go-generated blob.
-		plaintext, err := DecryptFileInfo(seed, encrypted)
-		if err != nil {
-			t.Fatalf("decrypt: %v", err)
-		}
-		if !bytes.Equal(plaintext, expectedPlaintext) {
-			t.Errorf("plaintext mismatch:\n  got  %x\n  want %s", plaintext, fi.PlaintextHex)
-		}
+			// Verify decryption of the Go-generated blob.
+			plaintext, err := DecryptFileInfo(seed, encrypted)
+			if err != nil {
+				t.Fatalf("decrypt: %v", err)
+			}
+			if !bytes.Equal(plaintext, expectedPlaintext) {
+				t.Errorf("plaintext mismatch:\n  got  %x\n  want %s", plaintext, fi.PlaintextHex)
+			}
 
-		// Verify round-trip: encrypt then decrypt.
-		reEncrypted, err := EncryptFileInfo(seed, expectedPlaintext)
-		if err != nil {
-			t.Fatalf("re-encrypt: %v", err)
-		}
-		reDecrypted, err := DecryptFileInfo(seed, reEncrypted)
-		if err != nil {
-			t.Fatalf("re-decrypt: %v", err)
-		}
-		if !bytes.Equal(reDecrypted, expectedPlaintext) {
-			t.Error("round-trip mismatch")
-		}
-	})
+			// Verify round-trip: encrypt then decrypt.
+			reEncrypted, err := EncryptFileInfo(seed, expectedPlaintext)
+			if err != nil {
+				t.Fatalf("re-encrypt: %v", err)
+			}
+			reDecrypted, err := DecryptFileInfo(seed, reEncrypted)
+			if err != nil {
+				t.Fatalf("re-decrypt: %v", err)
+			}
+			if !bytes.Equal(reDecrypted, expectedPlaintext) {
+				t.Error("round-trip mismatch")
+			}
+		})
+	}
 }
 
 // --- Helpers ---

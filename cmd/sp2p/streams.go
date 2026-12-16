@@ -116,7 +116,7 @@ func runTunnel(ctx context.Context, cfg config.Config, serverURL string) error {
 		return fmt.Errorf("tunnel role must be serve or connect")
 	}
 	args := os.Args[3:]
-	fs, onHelp := newStreamFlagSet("tunnel "+role, args, "Usage: sp2p tunnel "+role+" [flags] [CODE]\nOne connection per code; stdout is payload with --stdio.")
+	fs, onHelp := newStreamFlagSet("tunnel "+role, args, "Usage: sp2p tunnel "+role+" [flags] [CODE|LINK]\nOne connection per code; stdout is payload with --stdio.")
 	f := addStreamFlags(fs, cfg, serverURL, role == "serve")
 	to := fs.String("to", "", "provider's fixed target: tcp://HOST:PORT or unix:///PATH")
 	listen := fs.String("listen", "", "local listener: tcp://HOST:PORT or unix:///PATH")
@@ -140,7 +140,12 @@ func runTunnel(ctx context.Context, cfg config.Config, serverURL string) error {
 		if fs.NArg() != 1 {
 			return streamCommandFailure(c.Output, "tunnel", role, false, fmt.Errorf("tunnel connect requires a code"))
 		}
-		c.Code = fs.Arg(0)
+		code, err := resolveLinkArg(fs, f.server, fs.Arg(0))
+		if err != nil {
+			return streamCommandFailure(c.Output, "tunnel", role, false, err)
+		}
+		c.Code = code
+		c.ServerURL = deriveWSURL(*f.server)
 	}
 	return cli.Tunnel(ctx, cli.TunnelConfig{StreamConfig: c, Create: role == "serve", Target: *to, Listen: *listen, Stdio: *stdio, AcceptTimeout: *timeout})
 }
@@ -172,7 +177,7 @@ func runRsync(ctx context.Context, cfg config.Config, serverURL string) error {
 	if role == "recv" {
 		commandUsage += " CODE"
 	}
-	fs, onHelp := newStreamFlagSet("rsync "+role, options, "Usage: "+commandUsage+" DIRECTORY\n   or: "+commandUsage+" -- RSYNC_ARGS\nOnly recv takes CODE; send always creates it. Uses installed rsync, including macOS's built-in rsync.")
+	fs, onHelp := newStreamFlagSet("rsync "+role, options, "Usage: "+commandUsage+" DIRECTORY\n   or: "+commandUsage+" -- RSYNC_ARGS\nOnly recv takes CODE (or a full link); send always creates it. Uses installed rsync, including macOS's built-in rsync.")
 	f := addStreamFlags(fs, cfg, serverURL, role == "send")
 	binary := fs.String("rsync-binary", "rsync", "path to the installed rsync executable")
 	allowDelete := fs.Bool("allow-delete", false, "allow deletion within a receiver's shared directory")
@@ -192,7 +197,12 @@ func runRsync(ctx context.Context, cfg config.Config, serverURL string) error {
 		if len(args) == 0 {
 			return streamCommandFailure(c.Output, "rsync", role, client, fmt.Errorf("rsync recv requires a code"))
 		}
-		c.Code, args = args[0], args[1:]
+		code, err := resolveLinkArg(fs, f.server, args[0])
+		if err != nil {
+			return streamCommandFailure(c.Output, "rsync", role, client, err)
+		}
+		c.Code, args = code, args[1:]
+		c.ServerURL = deriveWSURL(*f.server)
 	}
 	directory := ""
 	if client {

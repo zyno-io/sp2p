@@ -568,6 +568,35 @@ test("file-info decrypt matches Go-encrypted blob", async ({ page }) => {
   expect(result).toBe("ok");
 });
 
+test("file-info decrypt matches Go-encrypted blob (32-byte pqc1 seed)", async ({ page }) => {
+  await page.goto("/");
+  await loadCryptoBundle(page);
+
+  const result = await page.evaluate(
+    async (fi: typeof VECTORS.fileInfoPqc) => {
+      const { decryptFileInfo } = (window as any).__cryptoTest;
+      const fromHex = (hex: string) =>
+        new Uint8Array(hex.match(/../g)!.map((b) => parseInt(b, 16)));
+      const toHex = (bytes: Uint8Array) =>
+        Array.from(bytes)
+          .map((b: number) => b.toString(16).padStart(2, "0"))
+          .join("");
+      const seed = fromHex(fi.seedHex);
+      if (seed.length !== 32) return `seed length ${seed.length}`;
+      const plaintext = await decryptFileInfo(seed, fromHex(fi.encryptedHex));
+      if (toHex(plaintext) !== fi.plaintextHex) return "plaintext mismatch";
+      const parsed = JSON.parse(new TextDecoder().decode(plaintext));
+      if (parsed.name !== "photos" || parsed.size !== 987654321 || !parsed.isFolder || parsed.fileCount !== 42) {
+        return `bad fields: ${JSON.stringify(parsed)}`;
+      }
+      return "ok";
+    },
+    VECTORS.fileInfoPqc
+  );
+
+  expect(result).toBe("ok");
+});
+
 test("file-info round-trip: TS encrypt → TS decrypt", async ({ page }) => {
   await page.goto("/");
   await loadCryptoBundle(page);

@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// PreviewUnavailableBody is the 404 body when a session exists but has no
+// preview uploaded (yet).
+const PreviewUnavailableBody = "preview unavailable"
+
 // FileInfoHandler serves encrypted file metadata via HTTP.
 type FileInfoHandler struct {
 	sessions *SessionManager
@@ -35,7 +39,9 @@ func (h *FileInfoHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	data := session.FileInfoData()
 	if data == "" {
-		http.NotFound(w, r)
+		// Distinguishable from an absent session for native clients; the web
+		// client treats both as a plain 404.
+		http.Error(w, PreviewUnavailableBody, http.StatusNotFound)
 		return
 	}
 

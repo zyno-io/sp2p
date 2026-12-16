@@ -180,17 +180,20 @@ With `-stream`, SP2P walks the source as it sends and uses the size of each file
 ### Receiving
 
 ```text
-sp2p receive [flags] <CODE>
+sp2p receive [flags] <CODE|LINK>
 ```
 
 ```bash
 sp2p receive abc123-xYz456
+sp2p receive 'https://sp2p.io/r#k7m2p9xq-3kTMd92mB1x0Qw7RZeYh5A'   # a full link also works
 sp2p receive abc123-xYz456 -output ~/Downloads
 sp2p receive abc123-xYz456 -stdout | tar xzf -
 sp2p receive -format json -event-output stderr -stdout abc123-xYz456 > received.tar
 ```
 
 `receive` and `recv` are both accepted.
+
+`receive`, `rsync recv`, and `tunnel connect` accept a bare code or a full link (`https://HOST/r#CODE`, `sp2p://HOST/r#CODE`, or `sp2p://HOST/r?c=CODE`; quote it so the shell keeps the `#`). A link names its server for that run. If `-server`, `SP2P_SERVER`, or the config file names a different server, the command fails and names both hosts; only the built-in default server yields to the link.
 
 | Flag | Default | Description |
 |------|---------|-------------|
