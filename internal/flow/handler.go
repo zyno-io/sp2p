@@ -83,6 +83,22 @@ const (
 	SignalingWaitingForSender   = "waiting-for-sender"
 )
 
+// RearmHandler is implemented by handlers that want to know when a sender
+// re-arms its share link after a failed pairing (SendConfig.MaxRearms > 0).
+// The link, share code and seed stay the same; the sender waits for a new
+// receiver. attempt counts re-arms so far (1-based) out of max.
+type RearmHandler interface {
+	OnRearm(reason string, attempt, max int)
+}
+
+// Re-arm reasons passed to RearmHandler.OnRearm.
+const (
+	RearmPeerLeft          = "peer_left"           // the receiver left during pairing
+	RearmPeerDeclinedRelay = "peer_declined_relay" // the receiver declined the relay
+	RearmRelayUnavailable  = "relay_unavailable"   // relay consent or credentials never arrived
+	RearmPairingFailed     = "pairing_failed"      // any other failure before key confirmation
+)
+
 // ParallelLaneReporter is implemented by handlers that want per-lane WebRTC
 // setup diagnostics. It is called after a parallel WebRTC negotiation
 // completes (including when every extra lane failed) whenever at least one

@@ -664,3 +664,336 @@ func TestSenderLink_FlappingServerBacksOff(t *testing.T) {
 		t.Errorf("connections = %d in 4s, want backoff to space resumes out", got)
 	}
 }
+
+func TestSenderLink_RearmResumesWithoutClose(t *testing.T) {
+	shrinkTimers(t)
+	var closes atomic.Int32
+	fileInfos := make(chan int, 4)
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		env, err := srvRead(t, c)
+		if err != nil {
+			return
+		}
+		switch {
+		case n == 0:
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok-1", false))
+		case n == 1:
+			// The server is still tearing down the paired session.
+			srvWrite(t, c, TypeError, Error{Code: ErrCodeSessionBusy, Message: "busy", RetryAfterMs: 10})
+			return
+		default:
+			var r Resume
+			env.ParsePayload(&r)
+			if env.Type != TypeResume || r.Token != "tok-1" {
+				t.Errorf("resume = %s %+v", env.Type, r)
+			}
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok-2", true))
+		}
+		for {
+			env, err := srvRead(t, c)
+			if err != nil {
+				return
+			}
+			switch env.Type {
+			case TypeClose:
+				closes.Add(1)
+			case TypeFileInfo:
+				fileInfos <- n
+				if n > 1 {
+					srvWrite(t, c, TypePeerJoined, PeerJoined{ClientType: ClientTypeCLI})
+				}
+			}
+		}
+	})
+	var states stateLog
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), states.add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	if !link.CanRearm() {
+		t.Fatal("CanRearm = false with a resume token")
+	}
+	if err := link.SetFileInfo(ctx, FileInfo{Data: "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	<-fileInfos
+	stale := link.Client()
+
+	if err := link.Rearm(ctx); err != nil {
+		t.Fatalf("Rearm: %v", err)
+	}
+	if link.Client() == stale {
+		t.Fatal("client was not replaced")
+	}
+	if n := <-fileInfos; n != 2 {
+		t.Errorf("file-info re-sent on conn %d, want 2", n)
+	}
+	if got := states.get(); len(got) != 0 {
+		t.Errorf("Rearm reported states %v, want none", got)
+	}
+	if _, ok := <-stale.Incoming; ok {
+		t.Error("stale client still delivering")
+	}
+	c, pj, err := link.WaitForPeer(ctx)
+	if err != nil {
+		t.Fatalf("WaitForPeer: %v", err)
+	}
+	if c != link.Client() || pj.ClientType != ClientTypeCLI {
+		t.Error("WaitForPeer did not return the new client")
+	}
+	if closes.Load() != 0 {
+		t.Error("Rearm sent a close message")
+	}
+}
+
+func TestSenderLink_RearmTerminalErrors(t *testing.T) {
+	shrinkTimers(t)
+	tests := []struct {
+		name   string
+		reply  func(t *testing.T, c *websocket.Conn)
+		expiry bool
+		check  func(t *testing.T, err error)
+	}{
+		{"link closed", func(t *testing.T, c *websocket.Conn) {
+			srvWrite(t, c, TypeError, Error{Code: ErrCodeLinkClosed, Message: "closed"})
+		}, false, func(t *testing.T, err error) {
+			var se *ServerError
+			if !errors.As(err, &se) || se.Code != ErrCodeLinkClosed {
+				t.Errorf("err = %v, want link_closed", err)
+			}
+		}},
+		{"rejected", func(t *testing.T, c *websocket.Conn) {
+			srvWrite(t, c, TypeError, Error{Code: ErrCodeResumeRejected, Message: "no"})
+		}, false, func(t *testing.T, err error) {
+			var se *ServerError
+			if !errors.As(err, &se) || se.Code != ErrCodeResumeRejected {
+				t.Errorf("err = %v, want resume_rejected", err)
+			}
+		}},
+		{"expired", nil, true, func(t *testing.T, err error) {
+			if !errors.Is(err, ErrLinkExpired) {
+				t.Errorf("err = %v, want ErrLinkExpired", err)
+			}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+				defer c.CloseNow()
+				if _, err := srvRead(t, c); err != nil {
+					return
+				}
+				if n == 0 {
+					srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+					waitClosed(c)
+					return
+				}
+				if tc.reply != nil {
+					tc.reply(t, c)
+				}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer link.Close()
+			if tc.expiry {
+				link.mu.Lock()
+				link.expiresAt = time.Now().Add(-time.Second)
+				link.mu.Unlock()
+			}
+			tc.check(t, link.Rearm(ctx))
+		})
+	}
+}
+
+func TestSenderLink_RearmWithoutTokenFails(t *testing.T) {
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		srvWrite(t, c, TypeWelcome, welcomeWith("", false))
+		waitClosed(c)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	if link.CanRearm() {
+		t.Error("CanRearm = true without a token")
+	}
+	if err := link.Rearm(ctx); err == nil {
+		t.Error("Rearm succeeded without a token")
+	}
+}
+
+func TestSenderLink_CancelSendsCloseOnCurrentClient(t *testing.T) {
+	got := make(chan string, 1)
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+		env, err := srvRead(t, c)
+		if err != nil {
+			return
+		}
+		var cl Close
+		env.ParsePayload(&cl)
+		got <- env.Type + ":" + cl.Reason
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	link.Cancel()
+	if v := <-got; v != TypeClose+":"+CloseReasonCancel {
+		t.Errorf("server saw %q", v)
+	}
+}
+
+func TestSenderLink_RearmUsesShortBackoffAndLateAnnounce(t *testing.T) {
+	old := rearmAnnounceAfter
+	rearmAnnounceAfter = 50 * time.Millisecond
+	t.Cleanup(func() { rearmAnnounceAfter = old })
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		switch n {
+		case 0:
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+			waitClosed(c)
+		case 1:
+			// A long server retry hint must not stall a re-arm.
+			srvWrite(t, c, TypeError, Error{Code: ErrCodeSessionBusy, Message: "busy", RetryAfterMs: 5000})
+		default:
+			time.Sleep(150 * time.Millisecond) // slow enough to cross the announce threshold
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", true))
+			waitClosed(c)
+		}
+	})
+	var states stateLog
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), states.add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	// An unstable link (just resumed) must not slow a deliberate re-arm.
+	link.mu.Lock()
+	link.stable = false
+	link.backoff = reconnectMax
+	link.mu.Unlock()
+	start := time.Now()
+	if err := link.Rearm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Rearm took %v", d)
+	}
+	if got := states.get(); len(got) != 2 || got[0] != "reconnecting" || got[1] != "reconnected" {
+		t.Errorf("states = %v, want reconnecting, reconnected", got)
+	}
+}
+
+func TestSenderLink_RearmHonorsServerBusyRetryAfter(t *testing.T) {
+	shrinkTimers(t)
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		if n == 0 {
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+			waitClosed(c)
+			return
+		}
+		srvWrite(t, c, TypeError, Error{Code: errCodeServerBusy, Message: "busy", RetryAfterMs: 10000})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	if err := link.Rearm(ctx); err == nil {
+		t.Fatal("Rearm succeeded against a busy server")
+	}
+	// The initial connection, one re-arm attempt, and the best-effort cancel
+	// attempt on context expiry; never a fast-retry storm.
+	if got := srv.count.Load(); got > 3 {
+		t.Errorf("connections = %d, want at most 3", got)
+	}
+}
+
+func TestSenderLink_RearmFastRetryWindow(t *testing.T) {
+	oldBase, oldMax, oldWin := rearmBackoffBase, rearmBackoffMax, rearmFastWindow
+	oldRB, oldRM := reconnectBase, reconnectMax
+	rearmBackoffBase, rearmBackoffMax, rearmFastWindow = 5*time.Millisecond, 5*time.Millisecond, 500*time.Millisecond
+	reconnectBase, reconnectMax = 400*time.Millisecond, 400*time.Millisecond
+	t.Cleanup(func() {
+		rearmBackoffBase, rearmBackoffMax, rearmFastWindow = oldBase, oldMax, oldWin
+		reconnectBase, reconnectMax = oldRB, oldRM
+	})
+	var mu sync.Mutex
+	var at []time.Duration
+	var start time.Time
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		if n == 0 {
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+			waitClosed(c)
+			return
+		}
+		mu.Lock()
+		at = append(at, time.Since(start))
+		mu.Unlock()
+		srvWrite(t, c, TypeError, Error{Code: ErrCodeSessionBusy, Message: "busy"})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	start = time.Now()
+	_ = link.Rearm(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	var inWindow, after int
+	for _, d := range at {
+		if d < 500*time.Millisecond {
+			inWindow++
+		} else {
+			after++
+		}
+	}
+	if inWindow < 10 {
+		t.Errorf("only %d attempts in the fast window", inWindow)
+	}
+	if after > 40 {
+		t.Errorf("%d attempts after the fast window: backoff not applied", after)
+	}
+}

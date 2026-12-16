@@ -21,16 +21,18 @@ import (
 
 // SendConfig holds configuration for the send flow.
 type SendConfig struct {
-	ServerURL     string             // WebSocket URL for signaling server
-	BaseURL       string             // Public base URL for share links
-	Meta          *transfer.Metadata // File metadata (from PrepareInput)
-	Reader        io.Reader          // File data source
-	LegacyCrypto  bool               // Create an unversioned link for an older receiver
-	RelayOK       bool               // Allow TURN relay without prompting
-	ClientVersion string             // Client version for update check
-	CompressLevel int                // zstd compression level (0=disabled, 1-9)
-	Transport     string             // conn.TransportAuto, conn.TransportTCP, or conn.TransportWebRTC
-	Parallel      int                // connections: 0=auto, 1=single, 2-6=request count (WebRTC auto uses up to 8)
+	ServerURL          string             // WebSocket URL for signaling server
+	BaseURL            string             // Public base URL for share links
+	Meta               *transfer.Metadata // File metadata (from PrepareInput)
+	Reader             io.Reader          // File data source
+	LegacyCrypto       bool               // Create an unversioned link for an older receiver
+	RelayOK            bool               // Allow TURN relay without prompting
+	ClientVersion      string             // Client version for update check
+	CompressLevel      int                // zstd compression level (0=disabled, 1-9)
+	Transport          string             // conn.TransportAuto, conn.TransportTCP, or conn.TransportWebRTC
+	Parallel           int                // connections: 0=auto, 1=single, 2-6=request count (WebRTC auto uses up to 8)
+	MaxRearms          int                // re-arm the share link up to this many times after a pairing fails before key confirmation (0=off: the send fails)
+	KeyExchangeTimeout time.Duration      // with MaxRearms > 0: how long a joined peer may take to send its key exchange (0=30s)
 }
 
 // Send runs the complete send orchestration.
@@ -93,198 +95,284 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	code := crypto.FormatCode(sessionID, seedEncoded)
 	h.OnTransferCode(code, baseURL)
 
-	// Generate key pair.
-	h.OnVerbose("generating X25519 key pair")
-	kp, err := crypto.GenerateTransferKeyPair()
-	if err != nil {
-		return err
-	}
-
-	// Wait for peer (resuming the signaling session if it drops), then
-	// exchange keys.
-	var peerExchange signal.CryptoExchange
-	var receiverPub []byte
-	var peerClientType string
-	var peerParallelTCP bool
-	var peerParallelWebRTC bool
-	sigClient, pj, err := link.WaitForPeer(ctx)
-	if err != nil {
-		return senderLinkError(err, h)
-	}
-	// A resume may have refreshed ICE servers and TURN availability.
-	welcome = link.Welcome()
-	iceServers = welcome.ICEServers
-	turnAvailable = welcome.TURNAvailable
-	// Watch relay-retry, relay-denied and peer-left from here on, so a
-	// peer-left between key exchange and P2P setup is never left unread (the
-	// server keeps a resumable sender's socket open after the receiver goes).
-	relayWatch := conn.WatchRelay(sigClient)
-	defer relayWatch.Close()
-	peerClientType = pj.ClientType
-	h.OnVerbose(fmt.Sprintf("peer joined (clientType=%s)", peerClientType))
-	h.OnPhaseChanged(PhasePeerJoined)
-	h.OnPhaseChanged(PhaseKeyExchange)
-	for receiverPub == nil {
-		select {
-		case env := <-sigClient.Incoming:
-			if env == nil {
-				return fmt.Errorf("signaling connection lost")
+	// Pairing: wait for a peer, exchange keys, establish P2P and confirm the
+	// keys. With MaxRearms > 0 a failure before key confirmation re-arms the
+	// same link for the next receiver; otherwise it ends the send.
+	var (
+		sigClient          *signal.Client
+		kp                 *crypto.KeyPair
+		keys               *crypto.DerivedKeys
+		receiverPub        []byte
+		protocol           int
+		peerParallelTCP    bool
+		peerParallelWebRTC bool
+		estResult          *conn.EstablishResult
+	)
+	linkOpen := true // the link has not yet been closed or abandoned
+	if cfg.MaxRearms > 0 {
+		// A re-arming sender owns its link's fate: any failure before the
+		// P2P handoff cancels it instead of leaving it detached.
+		defer func() {
+			if linkOpen {
+				link.Cancel()
 			}
-			switch env.Type {
-			case signal.TypeCrypto:
-				if err := env.ParsePayload(&peerExchange); err != nil {
-					return fmt.Errorf("parsing crypto: %w", err)
-				}
-				if len(peerExchange.PublicKey) != crypto.KeySize {
-					return fmt.Errorf("invalid receiver public key")
-				}
-				receiverPub = peerExchange.PublicKey
-				peerParallelTCP = peerExchange.ParallelTCPV3
-				peerParallelWebRTC = peerExchange.ParallelWebRTC
-			case signal.TypePeerLeft:
-				h.OnError("Receiver disconnected")
-				return fmt.Errorf("peer disconnected")
-			case signal.TypeError:
-				var e signal.Error
-				if err := env.ParsePayload(&e); err != nil {
-					return fmt.Errorf("server error (malformed payload)")
-				}
-				return signalingError(e)
+		}()
+	}
+	rearms := 0
+	for {
+		var ph *pairingHandler
+		ah := h
+		if cfg.MaxRearms > 0 && link.CanRearm() {
+			ph = &pairingHandler{Handler: h}
+			ah = ph
+		}
+		err := func() (err error) {
+			// Everything the attempt touches is local to it, so a stale
+			// attempt's lingering goroutines can never affect the next one.
+			var (
+				akp         *crypto.KeyPair
+				akeys       *crypto.DerivedKeys
+				arecv       []byte
+				aproto      int
+				aTCP, aWRTC bool
+				asig        *signal.Client
+				aest        *conn.EstablishResult
+				amethodMu   sync.Mutex
+				amethod     string
+			)
+			ah.OnVerbose("generating X25519 key pair")
+			akp, err = crypto.GenerateTransferKeyPair()
+			if err != nil {
+				return &terminalPairing{err}
 			}
-		case <-relayWatch.Left():
-			h.OnError("Receiver disconnected")
-			return fmt.Errorf("peer disconnected")
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+			// Wait for peer (resuming the signaling session if it drops).
+			var pj *signal.PeerJoined
+			asig, pj, err = link.WaitForPeer(ctx)
+			if err != nil {
+				linkOpen = false
+				return &terminalPairing{senderLinkError(err, h)}
+			}
+			// A resume may have refreshed ICE servers and TURN availability.
+			welcome = link.Welcome()
+			iceServers = welcome.ICEServers
+			turnAvailable = welcome.TURNAvailable
+			// Watch relay-retry, relay-denied and peer-left from here on, so a
+			// peer-left between key exchange and P2P setup is never left unread (the
+			// server keeps a resumable sender's socket open after the receiver goes).
+			relayWatch := conn.WatchRelay(asig)
+			defer relayWatch.Close()
+			peerClientType := pj.ClientType
+			ah.OnVerbose(fmt.Sprintf("peer joined (clientType=%s)", peerClientType))
+			ah.OnPhaseChanged(PhasePeerJoined)
+			ah.OnPhaseChanged(PhaseKeyExchange)
 
-	protocol, err := crypto.TransferProtocol(kp.Public, receiverPub)
-	if err != nil {
+			var peerExchange signal.CryptoExchange
+			var timeout <-chan time.Time
+			if ph != nil {
+				// A stranger that joins and stays silent must not hold the
+				// link forever.
+				wait := cfg.KeyExchangeTimeout
+				if wait <= 0 {
+					wait = defaultKeyExchangeTimeout
+				}
+				t := time.NewTimer(wait)
+				defer t.Stop()
+				timeout = t.C
+			}
+			for arecv == nil {
+				select {
+				case env := <-asig.Incoming:
+					if env == nil {
+						return conn.ErrSignalingLost
+					}
+					switch env.Type {
+					case signal.TypeCrypto:
+						if err := env.ParsePayload(&peerExchange); err != nil {
+							return fmt.Errorf("parsing crypto: %w", err)
+						}
+						if len(peerExchange.PublicKey) != crypto.KeySize {
+							return fmt.Errorf("invalid receiver public key")
+						}
+						arecv = peerExchange.PublicKey
+						aTCP = peerExchange.ParallelTCPV3
+						aWRTC = peerExchange.ParallelWebRTC
+					case signal.TypePeerLeft:
+						ah.OnError("Receiver disconnected")
+						return conn.ErrPeerLeft
+					case signal.TypeError:
+						var e signal.Error
+						if err := env.ParsePayload(&e); err != nil {
+							return &terminalPairing{fmt.Errorf("server error (malformed payload)")}
+						}
+						return &terminalPairing{signalingError(e)}
+					}
+				case <-relayWatch.Left():
+					ah.OnError("Receiver disconnected")
+					return conn.ErrPeerLeft
+				case <-timeout:
+					return errKeyExchangeTimeout
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+
+			aproto, err = crypto.TransferProtocol(akp.Public, arecv)
+			if err != nil {
+				return err
+			}
+			var kemCiphertext []byte
+			akeys, kemCiphertext, err = crypto.DeriveSenderKeys(akp, arecv, peerExchange.MLKEM768, seedRaw, sessionID)
+			if err != nil {
+				return fmt.Errorf("encryption handshake failed: %w", err)
+			}
+			if err := asig.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{
+				PublicKey:      akp.Public,
+				MLKEM768:       kemCiphertext,
+				ParallelTCPV3:  peerClientType == signal.ClientTypeCLI && cfg.Parallel != 1,
+				ParallelWebRTC: cfg.Parallel != 1,
+				PreferTCP:      preferTCP,
+			}); err != nil {
+				return fmt.Errorf("sending key exchange response: %w", err)
+			}
+			ah.OnVerifyCode(akeys.VerifyCode)
+
+			// Establish P2P connection.
+			ah.OnPhaseChanged(PhaseP2PConnecting)
+			stunServers, _ := iceServersToConn(iceServers)
+			ah.OnVerbose(fmt.Sprintf("starting P2P connection with %d STUN servers", len(stunServers)))
+			onStatus := func(s conn.MethodStatus) {
+				if s.State == "connected" {
+					amethodMu.Lock()
+					amethod = s.Method
+					amethodMu.Unlock()
+				}
+				ah.OnConnectionStatus(s)
+			}
+			onLog := func(msg string) { ah.OnVerbose(msg) }
+
+			// relayWatch (created after the peer joined) keeps these signals out of
+			// processSignaling, and cancels attempt 1 the instant the peer reaches
+			// its own relay step or leaves.
+			connCfg := conn.ConnectConfig{
+				SignalClient:   asig,
+				IsSender:       true,
+				STUNServers:    stunServers,
+				PeerClientType: peerClientType,
+				Transport:      cfg.Transport,
+				OnStatus:       onStatus,
+				OnLog:          onLog,
+				DevMode:        cfg.ClientVersion == "dev",
+			}
+			if preferTCP {
+				// Selection is sender-led after candidate authentication for CLI peers.
+				connCfg.TCPPreferWait = tcpPreferWait
+				ah.OnVerbose(fmt.Sprintf("TCP preferred, will wait %v for TCP if WebRTC connects first", tcpPreferWait))
+			}
+			// Client type is only an unauthenticated transport hint, never an auth gate.
+			if aproto == 3 {
+				connCfg.Authenticate = func(ctx context.Context, c conn.P2PConn) (func(context.Context) error, error) {
+					ah.OnVerbose("authenticating v3 connection candidate")
+					return crypto.AuthenticateCandidate(ctx, c, akeys, akp.Public, arecv, true)
+				}
+			}
+			attemptCtx := relayWatch.AttemptContext(ctx)
+			aest, err = conn.Establish(attemptCtx, connCfg)
+			if relayWatch.PeerLeft() {
+				closeEstablishResult(aest)
+				aest = nil
+				ah.OnError("Receiver disconnected")
+				return conn.ErrPeerLeft
+			}
+			if err != nil && ctx.Err() == nil {
+				if wErr := relayWatch.Err(); wErr != nil {
+					// Attempt 1 was cut short by (or, for signaling loss, merely
+					// coincided with) something other than a plain peer-left
+					// (handled above) or genuine cancellation of ctx itself: report
+					// what actually happened — e.g. "the receiver declined the
+					// relay" or "Signaling server disconnected" — instead of the
+					// bare context-canceled attemptCtx's own cancellation would
+					// otherwise surface.
+					closeEstablishResult(aest)
+					aest = nil
+					return reportRelayWatchErr(ah, wErr, "receiver")
+				}
+			}
+			if err != nil && turnAvailable && cfg.Transport != conn.TransportTCP {
+				// TURN relay requires WebRTC; do not re-enable TCP or keep its preference delay.
+				connCfg.Transport = conn.TransportWebRTC
+				connCfg.TCPPreferWait = 0
+				aest, err = retryWithRelay(ctx, asig, relayWatch, cfg.RelayOK, ah, connCfg, "receiver")
+			} else if err != nil && ctx.Err() == nil && relayWatch.PeerRequestedRelay() {
+				// The receiver gave up on its own direct attempt and asked to retry
+				// via relay (cutting our attempt 1 short via AttemptContext), but we
+				// won't be attempting relay ourselves (no TURN available, or
+				// -transport tcp forces a transport relay can't use): report a
+				// clear failure instead of the bare context-canceled attemptCtx
+				// cancellation that would otherwise surface here.
+				closeEstablishResult(aest)
+				aest = nil
+				return reportRelayWatchErr(ah, &conn.PeerRelayUnusableError{TCPOnly: cfg.Transport == conn.TransportTCP}, "receiver")
+			}
+			if err != nil {
+				return err
+			}
+			// The connection is established: relayWatch is no longer needed. Close
+			// it now (the deferred Close above becomes a no-op) so its
+			// AttemptContext goroutine exits right after this attempt instead of
+			// lingering for the rest of the transfer.
+			relayWatch.Close()
+			ah.OnPhaseChanged(PhaseP2PConnected)
+
+			// If a large file ended up on WebRTC despite the TCP preference window,
+			// suggest the user force TCP next time.
+			amethodMu.Lock()
+			method := amethod
+			amethodMu.Unlock()
+			if preferTCP && method == "WebRTC" {
+				ah.OnVerbose("tip: for faster throughput, use -transport tcp (WebRTC is limited by SCTP congestion control)")
+			}
+
+			// Key confirmation.
+			ah.OnVerbose("performing key confirmation over P2P channel")
+			if err := crypto.SendConfirmation(ctx, aest.Conn, akeys, akp.Public, arecv, true); err != nil {
+				ah.OnError("Key confirmation failed — wrong code?")
+				closeEstablishResult(aest)
+				aest = nil
+				return err
+			}
+			kp, keys, receiverPub, protocol = akp, akeys, arecv, aproto
+			peerParallelTCP, peerParallelWebRTC = aTCP, aWRTC
+			sigClient, estResult = asig, aest
+			return nil
+		}()
+		if err == nil {
+			break
+		}
+		if ph != nil {
+			if reason, ok := classifyPairing(err); ok && ctx.Err() == nil && rearms < cfg.MaxRearms {
+				rearms++
+				h.OnVerbose(fmt.Sprintf("pairing failed (%v); re-arming share link (%d/%d)", err, rearms, cfg.MaxRearms))
+				if rh, ok := h.(RearmHandler); ok {
+					rh.OnRearm(reason, rearms, cfg.MaxRearms)
+				}
+				if rerr := link.Rearm(ctx); rerr != nil {
+					linkOpen = false
+					return senderLinkError(rerr, h)
+				}
+				h.OnPhaseChanged(PhaseRegistered)
+				continue
+			}
+			ph.flush()
+		}
 		return err
 	}
-	keys, kemCiphertext, err := crypto.DeriveSenderKeys(kp, receiverPub, peerExchange.MLKEM768, seedRaw, sessionID)
-	if err != nil {
-		return fmt.Errorf("encryption handshake failed: %w", err)
-	}
-	if err := sigClient.Send(ctx, signal.TypeCrypto, signal.CryptoExchange{
-		PublicKey:      kp.Public,
-		MLKEM768:       kemCiphertext,
-		ParallelTCPV3:  peerClientType == signal.ClientTypeCLI && cfg.Parallel != 1,
-		ParallelWebRTC: cfg.Parallel != 1,
-		PreferTCP:      preferTCP,
-	}); err != nil {
-		return fmt.Errorf("sending key exchange response: %w", err)
-	}
-	h.OnVerifyCode(keys.VerifyCode)
-
-	// Establish P2P connection.
-	h.OnPhaseChanged(PhaseP2PConnecting)
-	stunServers, _ := iceServersToConn(iceServers)
-	h.OnVerbose(fmt.Sprintf("starting P2P connection with %d STUN servers", len(stunServers)))
-	var connMethodMu sync.Mutex
-	var connMethod string
-	onStatus := func(s conn.MethodStatus) {
-		if s.State == "connected" {
-			connMethodMu.Lock()
-			connMethod = s.Method
-			connMethodMu.Unlock()
-		}
-		h.OnConnectionStatus(s)
-	}
-	onLog := func(msg string) { h.OnVerbose(msg) }
-
-	// relayWatch (created after the peer joined) keeps these signals out of
-	// processSignaling, and cancels attempt 1 the instant the peer reaches
-	// its own relay step or leaves.
-	connCfg := conn.ConnectConfig{
-		SignalClient:   sigClient,
-		IsSender:       true,
-		STUNServers:    stunServers,
-		PeerClientType: peerClientType,
-		Transport:      cfg.Transport,
-		OnStatus:       onStatus,
-		OnLog:          onLog,
-		DevMode:        cfg.ClientVersion == "dev",
-	}
-	if preferTCP {
-		// Selection is sender-led after candidate authentication for CLI peers.
-		connCfg.TCPPreferWait = tcpPreferWait
-		h.OnVerbose(fmt.Sprintf("TCP preferred, will wait %v for TCP if WebRTC connects first", tcpPreferWait))
-	}
-	// Client type is only an unauthenticated transport hint, never an auth gate.
-	if protocol == 3 {
-		connCfg.Authenticate = func(ctx context.Context, c conn.P2PConn) (func(context.Context) error, error) {
-			h.OnVerbose("authenticating v3 connection candidate")
-			return crypto.AuthenticateCandidate(ctx, c, keys, kp.Public, receiverPub, true)
-		}
-	}
-	attemptCtx := relayWatch.AttemptContext(ctx)
-	estResult, err := conn.Establish(attemptCtx, connCfg)
-	if relayWatch.PeerLeft() {
-		closeEstablishResult(estResult)
-		h.OnError("Receiver disconnected")
-		return fmt.Errorf("peer disconnected")
-	}
-	if err != nil && ctx.Err() == nil {
-		if wErr := relayWatch.Err(); wErr != nil {
-			// Attempt 1 was cut short by (or, for signaling loss, merely
-			// coincided with) something other than a plain peer-left
-			// (handled above) or genuine cancellation of ctx itself: report
-			// what actually happened — e.g. "the receiver declined the
-			// relay" or "Signaling server disconnected" — instead of the
-			// bare context-canceled attemptCtx's own cancellation would
-			// otherwise surface.
-			closeEstablishResult(estResult)
-			return reportRelayWatchErr(h, wErr, "receiver")
-		}
-	}
-	if err != nil && turnAvailable && cfg.Transport != conn.TransportTCP {
-		// TURN relay requires WebRTC; do not re-enable TCP or keep its preference delay.
-		connCfg.Transport = conn.TransportWebRTC
-		connCfg.TCPPreferWait = 0
-		estResult, err = retryWithRelay(ctx, sigClient, relayWatch, cfg.RelayOK, h, connCfg, "receiver")
-	} else if err != nil && ctx.Err() == nil && relayWatch.PeerRequestedRelay() {
-		// The receiver gave up on its own direct attempt and asked to retry
-		// via relay (cutting our attempt 1 short via AttemptContext), but we
-		// won't be attempting relay ourselves (no TURN available, or
-		// -transport tcp forces a transport relay can't use): report a
-		// clear failure instead of the bare context-canceled attemptCtx
-		// cancellation that would otherwise surface here.
-		closeEstablishResult(estResult)
-		return reportRelayWatchErr(h, &conn.PeerRelayUnusableError{TCPOnly: cfg.Transport == conn.TransportTCP}, "receiver")
-	}
-	if err != nil {
-		return err
-	}
-	// The connection is established: relayWatch is no longer needed. Close
-	// it now (the deferred Close above becomes a no-op) so its
-	// AttemptContext goroutine exits right after this attempt instead of
-	// lingering for the rest of the transfer.
-	relayWatch.Close()
 	p2pConn := estResult.Conn
 	defer p2pConn.Close()
 	// Ensure TCP resources (listener, UPnP) are cleaned up.
 	if estResult.TCPResult != nil && estResult.TCPResult.Cleanup != nil {
 		defer estResult.TCPResult.Cleanup()
 	}
-	h.OnPhaseChanged(PhaseP2PConnected)
 
-	// If a large file ended up on WebRTC despite the TCP preference window,
-	// suggest the user force TCP next time.
-	connMethodMu.Lock()
-	method := connMethod
-	connMethodMu.Unlock()
-	if preferTCP && method == "WebRTC" {
-		h.OnVerbose("tip: for faster throughput, use -transport tcp (WebRTC is limited by SCTP congestion control)")
-	}
-
-	// Key confirmation.
-	h.OnVerbose("performing key confirmation over P2P channel")
-	if err := crypto.SendConfirmation(ctx, p2pConn, keys, kp.Public, receiverPub, true); err != nil {
-		h.OnError("Key confirmation failed — wrong code?")
-		return err
-	}
 	h.OnVerbose("key confirmation successful")
 	reportProtocol(protocol, h)
 	reportHybridSuite(seedRaw, h)
@@ -346,6 +434,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	closeCtx, closeCancel := context.WithTimeout(ctx, time.Second)
 	link.CloseDone(closeCtx)
 	closeCancel()
+	linkOpen = false
 	sigClient.Close()
 
 	// Protocol v3 continuously drains controls and applies receiver credits.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 )
@@ -29,6 +30,17 @@ var (
 	// watchdogTimeout is how long without a server ping before the
 	// connection is considered dead (the server pings every 30 s).
 	watchdogTimeout = 75 * time.Second
+	// rearmBackoffBase and rearmBackoffMax bound the short backoff used while
+	// re-arming (a receiver may be waiting for the link to come back).
+	rearmBackoffBase = 100 * time.Millisecond
+	rearmBackoffMax  = 500 * time.Millisecond
+	// rearmFastWindow is how long after a Rearm call the short backoff applies
+	// (to session_busy and connection-level failures only); after it, and for
+	// rate-limit/busy replies at any time, the normal reconnect backoff rules.
+	rearmFastWindow = 20 * time.Second
+	// rearmAnnounceAfter is how long a re-arm may take before the
+	// "reconnecting" state is reported.
+	rearmAnnounceAfter = 3 * time.Second
 	// reconnectBase and reconnectMax bound the full-jitter backoff.
 	reconnectBase = 500 * time.Millisecond
 	reconnectMax  = 30 * time.Second
@@ -238,6 +250,42 @@ func (l *SenderLink) WaitForPeer(ctx context.Context) (*Client, *PeerJoined, err
 	}
 }
 
+// CanRearm reports whether Rearm can resume this link, which requires the
+// server to have issued a resume token.
+func (l *SenderLink) CanRearm() bool { return l.resumable() }
+
+// Rearm abandons the current signaling client, typically paired with a
+// receiver whose pairing failed, without telling the server the sender gave
+// up, then resumes the same session on a new socket. It returns once the link
+// is waiting for a peer again, so WaitForPeer can be called again. The
+// session ID, seed and share URL stay valid; file info is re-sent. Terminal
+// errors match reconnect: ErrLinkExpired, a non-retryable *ServerError
+// (link closed, not recognized), or the context error.
+func (l *SenderLink) Rearm(ctx context.Context) error {
+	if !l.resumable() {
+		return errors.New("share link cannot be re-armed: server issued no resume token")
+	}
+	// Closing the old client ends its read loop; the link only ever reads
+	// the current client, so nothing from it can reach the new one.
+	_ = l.Client().Close()
+	return l.reconnectWith(ctx, true)
+}
+
+// Cancel best-effort tells the server the sender gave up, so receivers do not
+// wait out the reconnect grace period and the link stops working. It is a
+// no-op against servers without resume support.
+func (l *SenderLink) Cancel() {
+	if !l.resumable() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cancelCloseTimeout)
+	err := l.Client().Send(ctx, TypeClose, Close{Reason: CloseReasonCancel})
+	cancel()
+	if err != nil {
+		l.cancelWhileDisconnected()
+	}
+}
+
 // closeCancelled tells the server the sender gave up so receivers do not
 // wait out the reconnect grace period.
 func (l *SenderLink) closeCancelled() {
@@ -271,17 +319,65 @@ func (l *SenderLink) setState(state string) {
 
 // reconnect resumes the session on a fresh socket, retrying with backoff.
 func (l *SenderLink) reconnect(ctx context.Context) error {
-	l.setState("reconnecting")
-	l.mu.Lock()
-	// A connection that dropped quickly after its resume is not healthy:
-	// keep backing off instead of retrying immediately.
-	l.stable = l.stable || time.Since(l.resumedAt) >= stableAfter
-	stable := l.stable
-	if stable || l.backoff < reconnectBase {
-		l.backoff = reconnectBase // a healthy connection resets the backoff
+	return l.reconnectWith(ctx, false)
+}
+
+// reconnectWith is reconnect. rearm marks a deliberate re-arm rather than an
+// outage: it starts immediately with a fresh, short backoff, and reports the
+// "reconnecting"/"reconnected" states only if the link is not back within
+// rearmAnnounceAfter.
+func (l *SenderLink) reconnectWith(ctx context.Context, rearm bool) error {
+	// finish ends the announce window; it reports "reconnected" only if
+	// "reconnecting" was reported.
+	finish := func(ok bool) {}
+	if rearm {
+		var annMu sync.Mutex
+		var announced, done bool
+		timer := time.AfterFunc(rearmAnnounceAfter, func() {
+			annMu.Lock()
+			defer annMu.Unlock()
+			if !done {
+				announced = true
+				l.setState("reconnecting")
+			}
+		})
+		finish = func(ok bool) {
+			timer.Stop()
+			annMu.Lock()
+			defer annMu.Unlock()
+			done = true
+			if ok && announced {
+				l.setState("reconnected")
+			}
+		}
+	} else {
+		l.setState("reconnecting")
+		finish = func(ok bool) {
+			if ok {
+				l.setState("reconnected")
+			}
+		}
 	}
-	backoff := l.backoff
+	defer finish(false)
+	l.mu.Lock()
+	var stable bool
+	var backoff time.Duration
+	if rearm {
+		stable, backoff = true, reconnectBase
+		l.backoff = reconnectBase
+	} else {
+		// A connection that dropped quickly after its resume is not healthy:
+		// keep backing off instead of retrying immediately.
+		l.stable = l.stable || time.Since(l.resumedAt) >= stableAfter
+		stable = l.stable
+		if stable || l.backoff < reconnectBase {
+			l.backoff = reconnectBase // a healthy connection resets the backoff
+		}
+		backoff = l.backoff
+	}
 	l.mu.Unlock()
+	rearmStart := time.Now()
+	fastBackoff := rearmBackoffBase
 	var wait time.Duration // first attempt is immediate only after a stable connection
 	if !stable {
 		wait = time.Duration(rand.Int64N(int64(backoff) + 1))
@@ -312,7 +408,7 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 			l.mu.Lock()
 			l.stable = false
 			l.mu.Unlock()
-			l.setState("reconnected")
+			finish(true)
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -322,6 +418,21 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 		var se *ServerError
 		if errors.As(err, &se) && !retryableCode(se.Code) {
 			return se
+		}
+		// The expected teardown race after a re-arm (session_busy) and plain
+		// connection failures retry quickly for a short while. Rate-limit and
+		// busy replies, and everything after the window, use the normal
+		// backoff and honor the server's retry hint.
+		if rearm && time.Since(rearmStart) < rearmFastWindow && fastRetry(se, err) {
+			wait = time.Duration(rand.Int64N(int64(fastBackoff) + 1))
+			fastBackoff = min(fastBackoff*2, rearmBackoffMax)
+			if se != nil {
+				retryAfter = min(retryAfter, rearmBackoffMax)
+			}
+			if retryAfter > wait {
+				wait = retryAfter
+			}
+			continue
 		}
 		wait = time.Duration(rand.Int64N(int64(backoff) + 1))
 		if retryAfter > wait {
@@ -343,6 +454,17 @@ func (l *SenderLink) cancelWhileDisconnected() {
 		return
 	}
 	_ = l.Client().Send(ctx, TypeClose, Close{Reason: CloseReasonCancel})
+}
+
+// fastRetry reports whether a failed resume during a re-arm's fast window
+// may retry quickly: session_busy, or a connection-level failure that is not
+// an HTTP 429/503 refusal.
+func fastRetry(se *ServerError, err error) bool {
+	if se != nil {
+		return se.Code == ErrCodeSessionBusy
+	}
+	msg := err.Error()
+	return !strings.Contains(msg, "got 429") && !strings.Contains(msg, "got 503")
 }
 
 func retryableCode(code string) bool {
