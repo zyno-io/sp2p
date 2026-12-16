@@ -183,7 +183,7 @@ type Config struct {
 	ServerURL    string           // send server + bare-code default; "" = appcore.DefaultServerURL
 	AppVersion   string           // reported to the server
 	DownloadsDir string           // "" = platform.DownloadsDir()
-	Emit         func(StateEvent) // required; called outside locks, in order
+	Emit         func(StateEvent) // required; in order, outside the state lock; must not call back into the Service
 	Attention    func()           // an OS intent arrived: show and focus the window
 	Report       func(ReportEvent)
 

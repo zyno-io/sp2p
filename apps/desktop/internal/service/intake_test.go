@@ -191,3 +191,32 @@ func TestOpenFileStopsAfterShutdown(t *testing.T) {
 		t.Fatalf("sent after Shutdown: %d", n)
 	}
 }
+
+func TestHandleArgsSp2pArgumentIsNeverAPath(t *testing.T) {
+	h := newHarness(t)
+	root := t.TempDir()
+	cwd := filepath.Join(root, "a", "b")
+	if err := os.MkdirAll(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "secret.txt")
+	h.s.HandleArgs([]string{"sp2p:../../secret.txt"}, cwd, SrcArgv)
+	if sends := h.sendPaths(); len(sends) != 0 {
+		t.Fatalf("an sp2p: argument was treated as a path: %v", sends)
+	}
+	if n := len(h.s.snapshot().Links); n != 1 {
+		t.Fatalf("the bad link should become one dismissable card, got %d", n)
+	}
+}
+
+func TestReopenAfterAcceptedReceiveEnded(t *testing.T) {
+	h := newHarness(t)
+	l := h.openReady(testCode)
+	tid, fh := h.accept(l)
+	fh.ls.OnError("peer_left", "left")
+	h.waitTransfer(tid, StatusFailed)
+	res := h.s.OpenLink(testCode, SrcInput)
+	if res.LinkID == "" || res.LinkID == l.ID {
+		t.Fatalf("re-opening after a failed receive returned %+v", res)
+	}
+}

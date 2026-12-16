@@ -53,12 +53,21 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $root 'bin') | Out-Null
 
     Write-Host '==> syso (icon, manifest, version info)'
+    # The PE version follows -Version: patch a temporary copy of info.json.
+    $infoTmp = Join-Path $root 'build/windows/info.generated.json'
+    $infoJson = Get-Content (Join-Path $root 'build/windows/info.json') -Raw | ConvertFrom-Json
+    $infoJson.fixed.file_version = $short
+    $infoJson.fixed.product_version = $short
+    $infoJson.info.'0409'.FileVersion = $short
+    $infoJson.info.'0409'.ProductVersion = $short
+    $infoJson | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM $infoTmp
     go tool wails3 generate syso -arch amd64 `
         -icon build/windows/icon.ico `
         -manifest build/windows/wails.exe.manifest `
-        -info build/windows/info.json `
+        -info build/windows/info.generated.json `
         -out wails_windows_amd64.syso
     Assert-Native 'wails3 generate syso'
+    Remove-Item -Force $infoTmp -ErrorAction SilentlyContinue
 
     Write-Host '==> go build windows/amd64'
     $env:GOOS = 'windows'

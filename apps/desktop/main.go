@@ -64,9 +64,13 @@ func run() int {
 		},
 		Attention: func() {
 			if w := win; w != nil && started.Load() {
-				w.UnMinimise()
-				w.Show()
-				w.Focus()
+				// Fire and forget: these run on the main thread, which may
+				// be blocked handing us another second-instance message.
+				go func() {
+					w.UnMinimise()
+					w.Show()
+					w.Focus()
+				}()
 			}
 		},
 		Report: rep.write,

@@ -23,6 +23,7 @@ apps/desktop/frontend/dist-fake/
 apps/desktop/frontend/test-results/
 apps/desktop/native-screenshots/
 apps/desktop/*.syso
+apps/desktop/build/windows/info.generated.json
 
 # OS
 .DS_Store

@@ -40,7 +40,15 @@ func (s *Service) attention() {
 // can inject extra arguments after it gains nothing.
 func (s *Service) HandleArgs(args []string, cwd string, src Source) {
 	if len(args) > 0 && hasPrefixFold(args[0], "sp2p:") {
-		args = args[:1]
+		// A link intent: only argv[1], and only ever as a link. It is never
+		// tried as a path (sp2p:../../x would otherwise resolve against cwd).
+		s.mu.Lock()
+		s.reportLocked(ReportEvent{Event: "intent", Source: string(src), Links: 1})
+		s.mu.Unlock()
+		s.flush()
+		s.attention()
+		s.OpenLink(args[0], src)
+		return
 	}
 	var links, paths []string
 	for _, a := range args {
