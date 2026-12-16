@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -310,8 +309,7 @@ func (o fdOpener) Open() (int64, error) {
 		return 0, err
 	}
 	defer f.Close()
-	fd, err := syscall.Dup(int(f.Fd()))
-	return int64(fd), err
+	return dupFD(f)
 }
 
 // ── tests ────────────────────────────────────────────────────────────────
@@ -603,7 +601,7 @@ func TestOutputFD(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pr.Close()
-	fd, err := syscall.Dup(int(pw.Fd()))
+	fd, err := dupFD(pw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +610,7 @@ func TestOutputFD(t *testing.T) {
 	go func() { b, _ := io.ReadAll(pr); got <- b }()
 
 	rr := NewReceiveRequest()
-	rr.SetOutputFD(int64(fd))
+	rr.SetOutputFD(fd)
 	recv, rrec := receive(t, s, l, rr)
 	if err := waitTransfer(t, recv); err != nil {
 		t.Fatalf("receive: %v", err)
@@ -638,10 +636,10 @@ func TestOutputFDConsumedOnFailure(t *testing.T) {
 	s := startServer(t)
 	pr, pw, _ := os.Pipe()
 	defer pr.Close()
-	fd, _ := syscall.Dup(int(pw.Fd()))
+	fd, _ := dupFD(pw)
 	pw.Close()
 	rr := NewReceiveRequest()
-	rr.SetOutputFD(int64(fd))
+	rr.SetOutputFD(fd)
 	if _, err := StartReceive(s.options(), nil, rr, newRecorder(t)); ErrorCode(err) != CodeInvalidRequest {
 		t.Fatalf("err = %v", err)
 	}
@@ -669,9 +667,9 @@ func TestOutputFDRejectsFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fd, _ := syscall.Dup(int(dst.Fd()))
+	fd, _ := dupFD(dst)
 	rr := NewReceiveRequest()
-	rr.SetOutputFD(int64(fd))
+	rr.SetOutputFD(fd)
 	recv, _ := receive(t, s, l, rr)
 	err = waitTransfer(t, recv)
 	if ErrorCode(err) != CodeInvalidRequest {
