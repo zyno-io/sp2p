@@ -36,16 +36,18 @@ func resolveLinkArg(fs *flag.FlagSet, server *string, arg string) (string, error
 	})
 	if explicit && !l.IsDefaultServer(deriveBaseURL(*server)) {
 		return "", fmt.Errorf("transfer link is for server %s but the configured server (-server, SP2P_SERVER, or config file) is %s; omit one of them",
-			l.Host(), safetext.Sanitize(hostOf(*server)))
+			l.Server(), safetext.Sanitize(originOf(*server)))
 	}
 	*server = l.Server()
 	return l.Code(), nil
 }
 
-// hostOf returns host[:port] of a server setting for error messages.
-func hostOf(server string) string {
-	if u, err := url.Parse(deriveBaseURL(server)); err == nil && u.Host != "" {
-		return u.Host
+// originOf returns scheme://host[:port] of a server setting for error
+// messages (no userinfo or path), so a scheme mismatch is visible.
+func originOf(server string) string {
+	base := deriveBaseURL(server)
+	if u, err := url.Parse(base); err == nil && u.Host != "" && u.Scheme != "" {
+		return u.Scheme + "://" + u.Host
 	}
-	return server
+	return "an unparsable server setting"
 }

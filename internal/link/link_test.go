@@ -131,6 +131,10 @@ func TestParseRejected(t *testing.T) {
 		"pqc non-canonical":   {testID + "-pqc1.0" + testPQSeed[5:], def},
 		"opaque":              {"https:sp2p.io/r#" + testCode + "://", def},
 		"scheme only":         {"https://", def},
+		"decimal ip host":     {"https://2130706433/r#" + testCode, def},
+		"hex ip host":         {"https://0x7f000001/r#" + testCode, def},
+		"mixed hex ip host":   {"https://1.2.3.0x10/r#" + testCode, def},
+		"numeric tld":         {"https://example.123/r#" + testCode, def},
 		"ipv6 zone":           {"https://[fe80::1%25eth0]/r#" + testCode, def},
 		"ipv6 non loopback h": {"http://[2001:db8::1]/r#" + testCode, def},
 	}
@@ -191,3 +195,51 @@ func TestSeedIsCopy(t *testing.T) {
 func fmtV(v any) string                { return fmtSprint("%v", v) }
 func fmtSharp(v any) string            { return fmtSprint("%#v", v) }
 func fmtSprint(f string, v any) string { return fmt.Sprintf(f, v) }
+
+func TestErrorsNeverEchoInput(t *testing.T) {
+	inputs := []string{
+		testCode + "https://sp2p.io/r#" + testCode, // code pasted flush against a URL
+		testCode + "://x",
+		"https://sp2p.io/r#" + testCode + "junk!",
+		"ftp://sp2p.io/r#" + testCode,
+		"https://u:" + testSeed + "@sp2p.io/r#" + testCode,
+		"https://sp2p.io/" + testSeed + "#" + testCode,
+		"sp2p://sp2p.io/r?x=" + testSeed,
+		testID + "-" + testSeed + "!",
+		"abc23xy0-" + testSeed,
+	}
+	for _, in := range inputs {
+		_, err := Parse(in, def)
+		if err == nil {
+			continue
+		}
+		if strings.Contains(err.Error(), testSeed) || strings.Contains(err.Error(), testID) {
+			t.Errorf("error echoes input: %v", err)
+		}
+	}
+}
+
+func TestIsDefaultServerDefaultPorts(t *testing.T) {
+	https, err := Parse("https://sp2p.io:443/r#"+testCode, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]bool{
+		"https://sp2p.io":     true,
+		"https://sp2p.io:443": true,
+		"http://sp2p.io":      false,
+		"http://sp2p.io:443":  false,
+		"https://sp2p.io:80":  false,
+	} {
+		if got := https.IsDefaultServer(in); got != want {
+			t.Errorf("IsDefaultServer(%q) = %v, want %v", in, got, want)
+		}
+	}
+	plain, err := Parse("http://localhost:80/r#"+testCode, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plain.IsDefaultServer("http://localhost") || plain.IsDefaultServer("https://localhost") {
+		t.Error("http default port handling")
+	}
+}

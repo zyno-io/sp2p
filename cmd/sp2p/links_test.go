@@ -51,6 +51,25 @@ func TestResolveLinkArg(t *testing.T) {
 			t.Fatal("error leaks the seed")
 		}
 	})
+	t.Run("scheme mismatch shows schemes", func(t *testing.T) {
+		serverFromBuildDefault = true
+		fs, server := newLinkFlags(t, "-server", "http://localhost:8080")
+		_, err := resolveLinkArg(fs, server, "https://localhost:8080/r#"+testLinkCode)
+		if err == nil || !strings.Contains(err.Error(), "http://localhost:8080") || !strings.Contains(err.Error(), "https://localhost:8080") {
+			t.Fatalf("want both origins, got %v", err)
+		}
+	})
+	t.Run("default ports are equivalent", func(t *testing.T) {
+		serverFromBuildDefault = true
+		fs, server := newLinkFlags(t, "-server", "https://b.example:443")
+		if _, err := resolveLinkArg(fs, server, "https://b.example/r#"+testLinkCode); err != nil {
+			t.Fatal(err)
+		}
+		fs, server = newLinkFlags(t, "-server", "wss://b.example/ws")
+		if _, err := resolveLinkArg(fs, server, "https://b.example/r#"+testLinkCode); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("explicit flag matching is fine", func(t *testing.T) {
 		serverFromBuildDefault = true
 		fs, server := newLinkFlags(t, "-server", "https://B.example")

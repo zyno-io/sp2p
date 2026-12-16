@@ -103,7 +103,8 @@ func parseURL(input string) (*Link, error) {
 	switch scheme {
 	case "https", "http", "sp2p":
 	default:
-		return nil, fmt.Errorf("unsupported link scheme %q", u.Scheme)
+		// Never echo input: a code pasted against a URL can end up in the scheme.
+		return nil, errors.New("unsupported link scheme (expected https or sp2p)")
 	}
 	if u.User != nil {
 		return nil, errors.New("transfer link must not contain credentials")
@@ -193,7 +194,14 @@ func validHostname(h string) bool {
 	if len(h) > 253 {
 		return false
 	}
-	for _, label := range strings.Split(h, ".") {
+	labels := strings.Split(h, ".")
+	// A numeric or hex-looking final label is how legacy IPv4 spellings
+	// ("2130706433", "1.2.3.0x10") hide an address; real IPv4 literals were
+	// already handled by the caller.
+	if last := labels[len(labels)-1]; allDigits(last) || isHexLabel(last) {
+		return false
+	}
+	for _, label := range labels {
 		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
@@ -202,6 +210,32 @@ func validHostname(h string) bool {
 			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexLabel(s string) bool {
+	rest, ok := strings.CutPrefix(s, "0x")
+	if !ok {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
 		}
 	}
 	return true
@@ -299,13 +333,24 @@ func (l *Link) Code() string { return crypto.FormatCode(l.sessionID, l.seedEncod
 func (l *Link) ShareURL() string { return l.Server() + "/r#" + l.Code() }
 
 // IsDefaultServer reports whether the link's server is the same origin as
-// defaultServer. An unparsable defaultServer never matches.
+// defaultServer (default ports are equivalent to omitting the port). An unparsable defaultServer never matches.
 func (l *Link) IsDefaultServer(defaultServer string) bool {
 	scheme, host, port, err := parseServer(defaultServer)
 	if err != nil {
 		return false
 	}
-	return scheme == l.scheme && host == l.host && port == l.port
+	return scheme == l.scheme && host == l.host && effectivePort(scheme, port) == effectivePort(l.scheme, l.port)
+}
+
+// effectivePort fills in the scheme's default port.
+func effectivePort(scheme, port string) string {
+	if port != "" {
+		return port
+	}
+	if scheme == "http" {
+		return "80"
+	}
+	return "443"
 }
 
 // Equal reports whether two links name the same server, session, and seed.

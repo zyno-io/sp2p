@@ -21,10 +21,11 @@ import (
 )
 
 const (
-	previewTimeout  = 15 * time.Second
-	maxPreviewBody  = 64 << 10
-	maxPreviewName  = 4096
-	maxPreviewFiles = 1 << 32
+	previewTimeout    = 15 * time.Second
+	previewRetryDelay = 500 * time.Millisecond
+	maxPreviewBody    = 64 << 10
+	maxPreviewName    = 4096
+	maxPreviewFiles   = 1 << 32
 
 	// previewUnavailableBody is what the server returns with a 404 when the
 	// session exists but has no preview (internal/server.PreviewUnavailableBody).
@@ -46,7 +47,7 @@ var (
 
 // Preview is the sender's file summary, shown before the receiver connects.
 type Preview struct {
-	Name      string // sanitized for display; never contains path separators
+	Name      string // last path segment, sanitized for display; "" if the sender gave none
 	Size      int64
 	IsFolder  bool
 	FileCount int64
@@ -59,46 +60,57 @@ type previewWire struct {
 	FileCount int64  `json:"fileCount"`
 }
 
+// noRedirectClient is the default client: the preview endpoint never
+// redirects, so a redirect is treated as a failure instead of followed.
+var noRedirectClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 // FetchPreview downloads and decrypts the sender's preview for l. A nil
-// httpClient uses http.DefaultClient; the request is bounded by a timeout
-// either way. Neither the seed nor decrypted contents appear in errors.
+// httpClient uses a client that refuses redirects; the request is bounded by
+// a timeout either way. Neither the seed nor decrypted contents appear in
+// errors.
+//
+// A plain 404 (old server, closed link, or a preview not uploaded yet) is
+// retried once after 500 ms, like the web client, then reported as
+// ErrSenderOffline. Apps should treat ErrSenderOffline as soft and let the
+// actual join decide whether the sender is really gone.
 func FetchPreview(ctx context.Context, l *link.Link, httpClient *http.Client) (*Preview, error) {
 	if l == nil {
 		return nil, errors.New("fetch preview: nil link")
 	}
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = noRedirectClient
 	}
 	ctx, cancel := context.WithTimeout(ctx, previewTimeout)
 	defer cancel()
 
-	endpoint := l.Server() + "/api/file-info/" + url.PathEscape(l.SessionID())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("fetch preview: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch preview: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPreviewBody+1))
-	if err != nil {
-		return nil, fmt.Errorf("fetch preview: reading response: %w", err)
-	}
-	if len(body) > maxPreviewBody {
-		return nil, errors.New("fetch preview: response too large")
-	}
-	switch {
-	case resp.StatusCode == http.StatusNotFound:
+	var status int
+	var statusText string
+	var body []byte
+	for attempt := 0; ; attempt++ {
+		var err error
+		status, statusText, body, err = fetchPreviewOnce(ctx, l, httpClient)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusNotFound {
+			break
+		}
 		if strings.HasPrefix(strings.TrimSpace(string(body)), previewUnavailableBody) {
 			return nil, ErrPreviewUnavailable
 		}
-		return nil, ErrSenderOffline
-	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("fetch preview: server returned %s", resp.Status)
+		if attempt >= 1 {
+			return nil, ErrSenderOffline
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("fetch preview: %w", ctx.Err())
+		case <-time.After(previewRetryDelay):
+		}
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("fetch preview: server returned %s", statusText)
 	}
 
 	var envelope struct {
@@ -112,6 +124,28 @@ func FetchPreview(ctx context.Context, l *link.Link, httpClient *http.Client) (*
 		return nil, fmt.Errorf("fetch preview: %w: bad encoding", ErrPreviewMalformed)
 	}
 	return decodePreview(l.Seed(), blob)
+}
+
+func fetchPreviewOnce(ctx context.Context, l *link.Link, c *http.Client) (int, string, []byte, error) {
+	endpoint := l.Server() + "/api/file-info/" + url.PathEscape(l.SessionID())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, "", nil, fmt.Errorf("fetch preview: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, "", nil, fmt.Errorf("fetch preview: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPreviewBody+1))
+	if err != nil {
+		return 0, "", nil, fmt.Errorf("fetch preview: reading response: %w", err)
+	}
+	if len(body) > maxPreviewBody {
+		return 0, "", nil, errors.New("fetch preview: response too large")
+	}
+	return resp.StatusCode, resp.Status, body, nil
 }
 
 func decodePreview(seed, blob []byte) (*Preview, error) {
@@ -133,10 +167,19 @@ func decodePreview(seed, blob []byte) (*Preview, error) {
 	if w.FileCount < 0 || w.FileCount > maxPreviewFiles {
 		return nil, fmt.Errorf("%w: bad file count", ErrPreviewMalformed)
 	}
-	name := w.Name
-	if name == "" || len(name) > maxPreviewName || name == "." || name == ".." ||
-		strings.ContainsAny(name, "/\\\x00") {
-		return nil, fmt.Errorf("%w: bad name", ErrPreviewMalformed)
+	// Mirror the receiver: keep only the last path segment. Empty, ".", and
+	// ".." (for example from "sp2p send .") become "" so the UI can show a
+	// generic title. Senders may legitimately produce names containing
+	// separators (stdin -name dir/file.txt, a drive root, backslashes on POSIX).
+	name := strings.ReplaceAll(w.Name, "\x00", "")
+	if len(name) > maxPreviewName {
+		return nil, fmt.Errorf("%w: name too long", ErrPreviewMalformed)
+	}
+	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
+		name = name[i+1:]
+	}
+	if name == "." || name == ".." {
+		name = ""
 	}
 	return &Preview{
 		Name:      safetext.Sanitize(name),

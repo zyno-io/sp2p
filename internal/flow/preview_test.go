@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/zyno-io/sp2p/internal/crypto"
@@ -88,22 +89,16 @@ func TestFetchPreviewErrors(t *testing.T) {
 		}
 	})
 	for name, plain := range map[string]string{
-		"negative size":     `{"name":"a","size":-1}`,
-		"huge count":        `{"name":"a","size":1,"fileCount":99999999999}`,
-		"negative count":    `{"name":"a","size":1,"fileCount":-2}`,
-		"size over int64":   `{"name":"a","size":18446744073709551615}`,
-		"slash":             `{"name":"a/b","size":1}`,
-		"backslash":         `{"name":"a\\b","size":1}`,
-		"nul":               `{"name":"a\u0000b","size":1}`,
-		"dotdot":            `{"name":"..","size":1}`,
-		"empty name":        `{"name":"","size":1}`,
-		"wrong type":        `{"name":5,"size":1}`,
-		"trailing data":     `{"name":"a","size":1} {}`,
-		"not json":          `nope`,
-		"long name":         `{"name":"` + strings.Repeat("a", 5000) + `","size":1}`,
-		"fractional size":   `{"name":"a","size":1.5}`,
-		"array":             `[]`,
-		"null name missing": `{"size":1}`,
+		"negative size":   `{"name":"a","size":-1}`,
+		"huge count":      `{"name":"a","size":1,"fileCount":99999999999}`,
+		"negative count":  `{"name":"a","size":1,"fileCount":-2}`,
+		"size over int64": `{"name":"a","size":18446744073709551615}`,
+		"wrong type":      `{"name":5,"size":1}`,
+		"trailing data":   `{"name":"a","size":1} {}`,
+		"not json":        `nope`,
+		"long name":       `{"name":"` + strings.Repeat("a", 5000) + `","size":1}`,
+		"fractional size": `{"name":"a","size":1.5}`,
+		"array":           `[]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			setPreview(t, sess, seedRaw, plain)
@@ -113,13 +108,37 @@ func TestFetchPreviewErrors(t *testing.T) {
 			}
 		})
 	}
+	t.Run("names are reduced to the last segment", func(t *testing.T) {
+		for in, want := range map[string]string{
+			`a/b`:       "b",
+			`dir/f.txt`: "f.txt",
+			`a\\b`:      "b",
+			`/`:         "",
+			`\\`:        "",
+			`.`:         "",
+			`..`:        "",
+			`./`:        "",
+			``:          "",
+			`a\u0000b`:  "ab",
+			`x/..`:      "",
+		} {
+			setPreview(t, sess, seedRaw, `{"name":"`+in+`","size":1}`)
+			p, err := FetchPreview(context.Background(), mk(sess.ID, seedEnc), nil)
+			if err != nil {
+				t.Fatalf("%q: %v", in, err)
+			}
+			if p.Name != want {
+				t.Errorf("name %q = %q, want %q", in, p.Name, want)
+			}
+		}
+	})
 	t.Run("name is sanitized", func(t *testing.T) {
-		setPreview(t, sess, seedRaw, `{"name":"a\u001b[31m‮b","size":0}`)
+		setPreview(t, sess, seedRaw, `{"name":"a\u001b[31m\u202eb","size":0}`)
 		p, err := FetchPreview(context.Background(), mk(sess.ID, seedEnc), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.ContainsAny(p.Name, "\x1b‮") {
+		if strings.ContainsAny(p.Name, "\x1b\u202e") {
 			t.Fatalf("unsanitized name %q", p.Name)
 		}
 	})
@@ -159,6 +178,28 @@ func TestFetchPreviewTransportCases(t *testing.T) {
 		l := serve(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":"!!!"}`) })
 		if _, err := FetchPreview(context.Background(), l, nil); !errors.Is(err, ErrPreviewMalformed) {
 			t.Fatalf("got %v", err)
+		}
+	})
+	t.Run("redirects are not followed", func(t *testing.T) {
+		l := serve(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://127.0.0.1:1/x", http.StatusFound)
+		})
+		if _, err := FetchPreview(context.Background(), l, nil); err == nil || errors.Is(err, ErrSenderOffline) {
+			t.Fatalf("got %v", err)
+		}
+	})
+	t.Run("plain 404 is retried once", func(t *testing.T) {
+		var hits atomic.Int32
+		l := serve(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); http.NotFound(w, r) })
+		if _, err := FetchPreview(context.Background(), l, nil); !errors.Is(err, ErrSenderOffline) || hits.Load() != 2 {
+			t.Fatalf("got %v after %d hits", err, hits.Load())
+		}
+	})
+	t.Run("preview-unavailable 404 is not retried", func(t *testing.T) {
+		var hits atomic.Int32
+		l := serve(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); http.Error(w, previewUnavailableBody, 404) })
+		if _, err := FetchPreview(context.Background(), l, nil); !errors.Is(err, ErrPreviewUnavailable) || hits.Load() != 1 {
+			t.Fatalf("got %v after %d hits", err, hits.Load())
 		}
 	})
 	t.Run("old server plain 404 is offline", func(t *testing.T) {

@@ -185,7 +185,7 @@ sp2p receive [flags] <CODE|LINK>
 
 ```bash
 sp2p receive abc123-xYz456
-sp2p receive 'https://sp2p.io/r#abc123-xYz456'   # a full link also works
+sp2p receive 'https://sp2p.io/r#k7m2p9xq-3kTMd92mB1x0Qw7RZeYh5A'   # a full link also works
 sp2p receive abc123-xYz456 -output ~/Downloads
 sp2p receive abc123-xYz456 -stdout | tar xzf -
 sp2p receive -format json -event-output stderr -stdout abc123-xYz456 > received.tar
