@@ -81,7 +81,8 @@ expect CFBundleDocumentTypes:0:CFBundleTypeName "Any item"
 expect CFBundleDocumentTypes:0:CFBundleTypeRole Viewer
 expect CFBundleDocumentTypes:0:LSHandlerRank Alternate
 expect CFBundleDocumentTypes:0:LSItemContentTypes:0 public.item
-expect CFBundleDocumentTypes:0:LSItemContentTypes:1 public.folder
+expect CFBundleDocumentTypes:0:LSItemContentTypes:1 public.data
+expect CFBundleDocumentTypes:0:LSItemContentTypes:2 public.folder
 expect_nonempty NSLocalNetworkUsageDescription
 expect_nonempty NSDownloadsFolderUsageDescription
 expect_nonempty NSDesktopFolderUsageDescription
