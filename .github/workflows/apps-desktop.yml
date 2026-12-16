@@ -404,10 +404,15 @@ jobs:
           $url = "http://127.0.0.1:$port"
           $srv = Join-Path $env:RUNNER_TEMP 'srv'
           New-Item -ItemType Directory -Force -Path $srv | Out-Null
-          $p = Start-Process -FilePath (Resolve-Path bin\sp2p-server.exe).Path -PassThru -WindowStyle Hidden `
-            -ArgumentList @('-addr', "127.0.0.1:$port", '-base-url', $url, '-config-dir', $srv) `
-            -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'server.log') `
-            -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'server.err')
+          # Start the server outside the step's job object (WMI), so it keeps
+          # running after this step ends: a plain Start-Process child was gone by
+          # the next step (connection refused on the selftest's first dial).
+          $exe = (Resolve-Path bin\sp2p-server.exe).Path
+          $log = Join-Path $env:RUNNER_TEMP 'server.log'
+          $cmdline = "cmd.exe /c `"`"$exe`" -addr 127.0.0.1:$port -base-url $url -config-dir `"$srv`" >`"$log`" 2>&1`""
+          $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdline }
+          if ($r.ReturnValue -ne 0) { throw "could not start sp2p-server (WMI return $($r.ReturnValue))" }
+          $p = [pscustomobject]@{ Id = $r.ProcessId }
           "SERVER_PID=$($p.Id)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SERVER_URL=$url" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $deadline = (Get-Date).AddSeconds(30)
@@ -420,12 +425,15 @@ jobs:
             } catch { }
             Start-Sleep -Milliseconds 300
           }
-          Get-Content (Join-Path $env:RUNNER_TEMP 'server.err') -ErrorAction SilentlyContinue
+          Get-Content (Join-Path $env:RUNNER_TEMP 'server.log') -ErrorAction SilentlyContinue
           throw 'sp2p-server did not become healthy'
       - name: Selftest (installed exe)
         timeout-minutes: 10
         run: |
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\SP2P\sp2p-desktop.exe'
+          if (-not (Get-NetTCPConnection -State Listen -LocalPort ([int]($env:SERVER_URL -replace '.*:')) -ErrorAction SilentlyContinue)) {
+            Write-Warning "nothing is listening on $env:SERVER_URL before the selftest"
+          }
           $out = Join-Path $env:RUNNER_TEMP 'selftest.out'
           $err = Join-Path $env:RUNNER_TEMP 'selftest.err'
           $report = Join-Path $env:RUNNER_TEMP 'selftest-windows.json'
@@ -510,4 +518,4 @@ jobs:
       - name: Stop sp2p-server
         if: always()
         run: |
-          if ($env:SERVER_PID) { Stop-Process -Id $env:SERVER_PID -Force -ErrorAction SilentlyContinue }
+          if ($env:SERVER_PID) { taskkill /PID $env:SERVER_PID /T /F 2>&1 | Out-Null; $global:LASTEXITCODE = 0 }
