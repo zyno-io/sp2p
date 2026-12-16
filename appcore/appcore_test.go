@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/zyno-io/sp2p/internal/conn"
 	"github.com/zyno-io/sp2p/internal/crypto"
 	"github.com/zyno-io/sp2p/internal/flow"
+	"github.com/zyno-io/sp2p/internal/safetext"
 	"github.com/zyno-io/sp2p/internal/server"
 	"github.com/zyno-io/sp2p/internal/signal"
 	"github.com/zyno-io/sp2p/internal/transfer"
@@ -74,15 +76,16 @@ type recorder struct {
 	inCall   atomic.Int32
 	overlaps atomic.Int32
 
-	link      chan string
-	approval  chan struct{}
-	relay     chan struct{}
-	progress  atomic.Int32
-	completed chan struct{}
-	lastCode  string
-	savedPath string
-	afterDone atomic.Int32
-	closed    atomic.Bool
+	link         chan string
+	approval     chan struct{}
+	relay        chan struct{}
+	progress     atomic.Int32
+	approvalSize atomic.Int64
+	completed    chan struct{}
+	lastCode     string
+	savedPath    string
+	afterDone    atomic.Int32
+	closed       atomic.Bool
 }
 
 func newRecorder(t *testing.T) *recorder {
@@ -135,10 +138,12 @@ func (r *recorder) OnMetadata(name string, size int64, f bool, n int64) {
 }
 func (r *recorder) OnApprovalNeeded(name string, size int64, f bool, n int64) {
 	defer r.enter("approval")()
+	r.approvalSize.Store(size)
 	r.approval <- struct{}{}
 }
 func (r *recorder) OnProgress(done, total int64) { defer r.enter("progress")(); r.progress.Add(1) }
 func (r *recorder) OnRelayPrompt()               { defer r.enter("relayprompt")(); r.relay <- struct{}{} }
+func (r *recorder) OnRelayPromptClosed()         { defer r.enter("relayclosed")() }
 func (r *recorder) OnRearm(reason string, a, m int64) {
 	defer r.enter("rearm " + reason)()
 }
@@ -183,10 +188,21 @@ func waitTransfer(t *testing.T, tr *Transfer) error {
 	go func() { res <- tr.Await() }()
 	select {
 	case err := <-res:
+		waitDelivered(t, tr)
 		return err
 	case <-time.After(60 * time.Second):
 		t.Fatal("transfer did not finish")
 		return nil
+	}
+}
+
+// waitDelivered waits until the transfer's final callback was delivered.
+func waitDelivered(t *testing.T, tr *Transfer) {
+	t.Helper()
+	select {
+	case <-tr.q.finished:
+	case <-time.After(20 * time.Second):
+		t.Fatal("final callback not delivered")
 	}
 }
 
@@ -228,7 +244,36 @@ func startSend(t *testing.T, s *testServer, req *SendRequest) (*Transfer, *recor
 	return tr, rec, l
 }
 
+// receive behaves like an app: it fetches the preview, "shows" it, and passes
+// it as the approved preview.
 func receive(t *testing.T, s *testServer, l *Link, req *ReceiveRequest) (*Transfer, *recorder) {
+	t.Helper()
+	if req.approved == nil {
+		if p, err := fetchPreviewEventually(s, l); err == nil {
+			req.SetApprovedPreview(p)
+		}
+	}
+	return receiveRaw(t, s, l, req)
+}
+
+// fetchPreviewEventually retries while the sender's preview upload is still
+// in flight (the link is announced slightly before it).
+func fetchPreviewEventually(s *testServer, l *Link) (*Preview, error) {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		p, err := FetchPreview(s.options(), l)
+		if err == nil || time.Now().After(deadline) {
+			return p, err
+		}
+		if c := ErrorCode(err); c != CodePreviewUnavailable && c != CodeSenderOffline {
+			return nil, err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// receiveRaw starts a receive with exactly the given request.
+func receiveRaw(t *testing.T, s *testServer, l *Link, req *ReceiveRequest) (*Transfer, *recorder) {
 	t.Helper()
 	rec := newRecorder(t)
 	tr, err := StartReceive(s.options(), l, req, rec)
@@ -332,7 +377,7 @@ func TestEntriesRoundTrip(t *testing.T) {
 	req.AddEntry("pics/c.bin", 0, 0, fdOpener{filepath.Join(src, "c.bin")})
 	sender, srec, l := startSend(t, s, req)
 
-	if p, err := FetchPreview(s.options(), l); err != nil || p.Name != "pics" || !p.IsFolder || p.FileCount != 3 {
+	if p, err := fetchPreviewEventually(s, l); err != nil || p.Name != "pics" || !p.IsFolder || p.FileCount != 3 {
 		t.Fatalf("preview = %+v, %v", p, err)
 	}
 	recv, rrec := receive(t, s, l, outDirReq(out))
@@ -390,7 +435,7 @@ func TestPreviewMatchAutoApproves(t *testing.T) {
 	req.AddPath(filepath.Join(src, "doc.pdf"))
 	sender, _, l := startSend(t, s, req)
 
-	p, err := FetchPreview(s.options(), l)
+	p, err := fetchPreviewEventually(s, l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +464,7 @@ func TestNoPreviewAsksAndApproves(t *testing.T) {
 	req.AddPath(filepath.Join(src, "n.bin"))
 	sender, _, l := startSend(t, s, req)
 
-	recv, rrec := receive(t, s, l, outDirReq(out))
+	recv, rrec := receiveRaw(t, s, l, outDirReq(out))
 	waitFor(t, rrec.approval, "approval request")
 	recv.Approve(true)
 	if err := waitTransfer(t, recv); err != nil {
@@ -445,7 +490,7 @@ func TestNoPreviewDecline(t *testing.T) {
 	req.AddPath(filepath.Join(src, "n.bin"))
 	sender, srec, l := startSend(t, s, req)
 
-	recv, rrec := receive(t, s, l, outDirReq(out))
+	recv, rrec := receiveRaw(t, s, l, outDirReq(out))
 	waitFor(t, rrec.approval, "approval request")
 	recv.Approve(false)
 	err := waitTransfer(t, recv)
@@ -526,6 +571,19 @@ func TestMatchesPreview(t *testing.T) {
 	if matchesPreview(pf, &transfer.Metadata{Name: "d", Size: 5, IsFolder: true, FileCount: 4}) {
 		t.Error("different counts matched")
 	}
+	// The saved name (filepath.Base semantics) must equal the preview name.
+	if matchesPreview(&Preview{Name: "", Size: 10}, &transfer.Metadata{Name: "evil.exe/", Size: 10}) {
+		t.Error("trailing-slash name matched an empty preview name")
+	}
+	if !matchesPreview(&Preview{Name: "evil.exe", Size: 10}, &transfer.Metadata{Name: "evil.exe/", Size: 10}) {
+		t.Error("trailing slash is stripped by the receiver; names are equal")
+	}
+	if matchesPreview(&Preview{Name: ".", Size: 10}, &transfer.Metadata{Name: ".", Size: 10}) {
+		t.Error("a name the receiver replaces must not match")
+	}
+	if n := "bad\u202e.txt"; safetext.Sanitize(n) != n && matchesPreview(&Preview{Name: safetext.Sanitize(n), Size: 10}, &transfer.Metadata{Name: n, Size: 10}) {
+		t.Error("a name changed by sanitizing must not auto-approve")
+	}
 	if matchesPreview(nil, base()) {
 		t.Error("nil preview matched")
 	}
@@ -539,14 +597,20 @@ func TestOutputFD(t *testing.T) {
 	req.AddPath(filepath.Join(src, "f.bin"))
 	sender, _, l := startSend(t, s, req)
 
-	dst, err := os.CreateTemp(t.TempDir(), "out")
+	// The core must close its descriptor: the reader only sees EOF if it does.
+	pr, pw, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fd, err := syscall.Dup(int(dst.Fd()))
+	defer pr.Close()
+	fd, err := syscall.Dup(int(pw.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
+	pw.Close()
+	got := make(chan []byte, 1)
+	go func() { b, _ := io.ReadAll(pr); got <- b }()
+
 	rr := NewReceiveRequest()
 	rr.SetOutputFD(int64(fd))
 	recv, rrec := receive(t, s, l, rr)
@@ -554,14 +618,42 @@ func TestOutputFD(t *testing.T) {
 		t.Fatalf("receive: %v", err)
 	}
 	waitTransfer(t, sender)
-	if !bytes.Equal(readFile(t, dst.Name()), data) {
-		t.Fatal("bytes differ")
+	select {
+	case b := <-got:
+		if !bytes.Equal(b, data) {
+			t.Fatal("bytes differ")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("output descriptor was not closed by the core")
 	}
 	if rrec.savedPath != "" {
 		t.Errorf("savedPath = %q, want empty for fd output", rrec.savedPath)
 	}
-	if err := syscall.Close(fd); err == nil {
-		t.Error("core did not close the output descriptor")
+	if rr.hasFD || rr.outputFD != -1 {
+		t.Error("request still holds the consumed descriptor")
+	}
+}
+
+func TestOutputFDConsumedOnFailure(t *testing.T) {
+	s := startServer(t)
+	pr, pw, _ := os.Pipe()
+	defer pr.Close()
+	fd, _ := syscall.Dup(int(pw.Fd()))
+	pw.Close()
+	rr := NewReceiveRequest()
+	rr.SetOutputFD(int64(fd))
+	if _, err := StartReceive(s.options(), nil, rr, newRecorder(t)); ErrorCode(err) != CodeInvalidRequest {
+		t.Fatalf("err = %v", err)
+	}
+	if rr.hasFD || rr.outputFD != -1 {
+		t.Error("request still holds the descriptor after a failed start")
+	}
+	done := make(chan struct{})
+	go func() { io.Copy(io.Discard, pr); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("descriptor was not closed")
 	}
 }
 
@@ -664,7 +756,7 @@ func TestCancelReceiveWhileAwaitingApproval(t *testing.T) {
 	req := NewSendRequest()
 	req.AddPath(filepath.Join(src, "n.bin"))
 	sender, _, l := startSend(t, s, req)
-	recv, rrec := receive(t, s, l, outDirReq(out))
+	recv, rrec := receiveRaw(t, s, l, outDirReq(out))
 	waitFor(t, rrec.approval, "approval")
 	recv.Cancel()
 	if ErrorCode(waitTransfer(t, recv)) != CodeCancelled {
@@ -711,6 +803,7 @@ func TestRelayPromptAnswerWithoutPrompt(t *testing.T) {
 	if !tr.Done() {
 		t.Fatal("not done")
 	}
+	waitDelivered(t, tr)
 }
 
 func TestRelayPromptAnswered(t *testing.T) {
@@ -737,6 +830,10 @@ func TestRelayPromptAnswered(t *testing.T) {
 		t.Fatalf("answer after cancel = %v", a)
 	}
 	tr.finish(context.Canceled, "")
+	waitDelivered(t, tr)
+	if rec.count("relayclosed") != 1 {
+		t.Errorf("relayclosed events = %d, want 1 (%v)", rec.count("relayclosed"), rec.names())
+	}
 	noOverlap(t, rec)
 }
 
@@ -750,6 +847,7 @@ func TestRearmReemitsLink(t *testing.T) {
 	h.OnPhaseChanged(flow.PhaseRegistered)
 	h.OnPhaseChanged(flow.PhaseRegistered)
 	tr.finish(nil, "")
+	waitDelivered(t, tr)
 	want := []string{"link", "phase", "rearm", "phase", "link", "phase", "complete"}
 	got := rec.names()
 	if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -779,7 +877,17 @@ func TestErrorCodes(t *testing.T) {
 		{errors.Join(flow.ErrMetadataRejected, newError(CodeTransferDetailsChange, "x")), CodeTransferDetailsChange},
 		{conn.ErrRelayNotAllowed, CodeRelayDenied},
 		{conn.ErrPeerDeclinedRelay, CodePeerDeclined},
-		{conn.ErrPeerLeft, CodeNetwork},
+		{conn.ErrPeerLeft, CodePeerLeft},
+		{conn.ErrSignalingLost, CodeNetwork},
+		{fmt.Errorf("x: %w", crypto.ErrKeyConfirmation), CodeWrongCode},
+		{crypto.ErrCandidateAuth, CodeWrongCode},
+		{errors.New("transfer exceeds declared size"), CodeProtocol},
+		{errors.New("verification mismatch: expected 1 bytes/1 chunks, got 2/2"), CodeProtocol},
+		{errors.New("integrity check failed: sender SHA-256 a, receiver SHA-256 b"), CodeProtocol},
+		{errors.New("fetch preview: server returned 503 Service Unavailable"), CodeNetwork},
+		{errors.New("fetch preview: server returned 429 Too Many Requests"), CodeNetwork},
+		{context.Canceled, CodeNetwork}, // not a local Cancel
+		{errors.New("extracting: disk full"), CodeInternal},
 		{errors.New("transfer exceeds receive limit (5 bytes)"), CodeTooLarge},
 		{errors.New("receiver declined the transfer"), CodePeerDeclined},
 		{errors.New("something odd"), CodeInternal},
@@ -788,6 +896,9 @@ func TestErrorCodes(t *testing.T) {
 		if got := ErrorCode(mapError(c.err, false)); got != c.want {
 			t.Errorf("%v -> %q, want %q", c.err, got, c.want)
 		}
+	}
+	if got := ErrorCode(mapError(context.Canceled, true)); got != CodeCancelled {
+		t.Errorf("local cancel -> %q", got)
 	}
 	if got := ErrorCode(mapError(errors.New("anything"), true)); got != CodeCancelled {
 		t.Errorf("cancelled -> %q", got)
@@ -815,7 +926,7 @@ func TestMessagesNeverContainSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recv, rec := receive(t, s, l, outDirReq(t.TempDir()))
+	recv, rec := receiveRaw(t, s, l, outDirReq(t.TempDir()))
 	// A missing session is retried for a while (the sender may still appear).
 	deadline := time.Now().Add(20 * time.Second)
 	for rec.count("signaling") == 0 && time.Now().Before(deadline) {
@@ -843,7 +954,7 @@ func TestMessagesNeverContainSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := FetchPreview(s.options(), wrong); err == nil {
+	if _, err := fetchPreviewEventually(s, wrong); err == nil {
 		t.Error("preview with a wrong seed succeeded")
 	} else if strings.Contains(err.Error(), other) {
 		t.Errorf("seed in preview error: %v", err)
@@ -851,6 +962,8 @@ func TestMessagesNeverContainSeed(t *testing.T) {
 		t.Errorf("wrong seed preview code = %q", ErrorCode(err))
 	}
 	wrongRecv, wrec := receive(t, s, wrong, outDirReq(t.TempDir()))
+	time.Sleep(time.Second) // a wrong seed stalls in pairing; do not wait out its timeout
+	wrongRecv.Cancel()
 	werr = waitTransfer(t, wrongRecv)
 	wrec.mu.Lock()
 	all = strings.Join(wrec.events, "\n")
@@ -870,5 +983,275 @@ func TestMessagesNeverContainSeed(t *testing.T) {
 func TestCoreVersion(t *testing.T) {
 	if CoreVersion() == "" {
 		t.Fatal("empty version")
+	}
+}
+
+// ── review fixes ─────────────────────────────────────────────────────────
+
+// streamSender runs a stream-mode send of n bytes through the flow directly
+// (appcore itself never streams) and returns its link.
+func streamSender(t *testing.T, s *testServer, n int) (*Transfer, *Link) {
+	t.Helper()
+	rec := newRecorder(t)
+	tr, ctx := newTransfer(rec)
+	h := &handler{t: tr}
+	data := make([]byte, n)
+	rand.Read(data)
+	go func() {
+		err := flow.Send(ctx, flow.SendConfig{
+			ServerURL: "ws" + strings.TrimPrefix(s.url, "http") + "/ws", BaseURL: s.url,
+			Meta: &transfer.Metadata{Name: "s.bin", StreamMode: true}, Reader: bytes.NewReader(data),
+			Transport: conn.TransportTCP, Parallel: 1, CompressLevel: 0,
+		}, h)
+		tr.finish(err, "")
+	}()
+	l, err := ParseLink(rec.waitLink(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr, l
+}
+
+func TestStreamModeRequiresMaxBytes(t *testing.T) {
+	s := startServer(t)
+	out := t.TempDir()
+	sender, l := streamSender(t, s, 5000)
+	recv, rrec := receive(t, s, l, outDirReq(out)) // MaxBytes unset
+	err := waitTransfer(t, recv)
+	if ErrorCode(err) != CodeInvalidRequest {
+		t.Fatalf("err = %v (%q)", err, ErrorCode(err))
+	}
+	if rrec.count("approval") != 0 {
+		t.Error("asked about an unbounded stream")
+	}
+	sender.Cancel()
+	if entries, _ := os.ReadDir(out); len(entries) != 0 {
+		t.Errorf("output not empty: %v", entries)
+	}
+}
+
+func TestStreamModeAlwaysAsksAndEnforcesMaxBytes(t *testing.T) {
+	s := startServer(t)
+	out := t.TempDir()
+	sender, l := streamSender(t, s, 5000)
+	rr := outDirReq(out)
+	rr.MaxBytes = 1000
+	// Even a preview that "matches" (stream previews have size 0) must not auto-approve.
+	recv, rrec := receive(t, s, l, rr)
+	waitFor(t, rrec.approval, "approval request")
+	if got := rrec.approvalSize.Load(); got != -1 {
+		t.Errorf("approval size = %d, want -1 (unknown)", got)
+	}
+	recv.Approve(true)
+	err := waitTransfer(t, recv)
+	if ErrorCode(err) != CodeTooLarge {
+		t.Fatalf("err = %v (%q), want too_large", err, ErrorCode(err))
+	}
+	sender.Cancel()
+	if entries, _ := os.ReadDir(out); len(entries) != 0 {
+		t.Errorf("output not empty: %v", entries)
+	}
+}
+
+func TestNoApprovedPreviewAlwaysAsks(t *testing.T) {
+	s := startServer(t)
+	src, out := t.TempDir(), t.TempDir()
+	randomFile(t, src, "a.bin", 3000)
+	req := NewSendRequest()
+	req.AddPath(filepath.Join(src, "a.bin"))
+	sender, _, l := startSend(t, s, req)
+	// A fetchable, matching preview exists, but the app did not approve one.
+	recv, rrec := receiveRaw(t, s, l, outDirReq(out))
+	waitFor(t, rrec.approval, "approval request")
+	if got := rrec.approvalSize.Load(); got != 3000 {
+		t.Errorf("approval size = %d", got)
+	}
+	recv.Approve(true)
+	if err := waitTransfer(t, recv); err != nil {
+		t.Fatal(err)
+	}
+	waitTransfer(t, sender)
+}
+
+func TestGateRefusesLegacyProtocolBeforePreviewMatch(t *testing.T) {
+	tr, _ := newTransfer(newRecorder(t))
+	h := &handler{t: tr}
+	meta := &transfer.Metadata{Name: "a.txt", Size: 10}
+	approved := &Preview{Name: "a.txt", Size: 10}
+	gate := newGate(h, false, 0, approved)
+
+	h.OnProtocolVersion(3)
+	if err := gate(context.Background(), meta); err != nil {
+		t.Fatalf("v3 exact match: %v", err)
+	}
+	h.OnProtocolVersion(2)
+	if err := gate(context.Background(), meta); ErrorCode(err) != CodeProtocol {
+		t.Fatalf("v2 exact match: %v", err)
+	}
+	if err := newGate(h, false, 0, nil)(context.Background(), meta); ErrorCode(err) != CodeProtocol {
+		t.Fatalf("v2 without preview: %v", err)
+	}
+	tr.finish(nil, "")
+}
+
+func TestReceiveLimitCapsAtApprovedPreview(t *testing.T) {
+	cases := []struct {
+		max      int64
+		approved *Preview
+		want     uint64
+	}{
+		{0, nil, 0},
+		{0, &Preview{Size: 500}, 500},
+		{1000, &Preview{Size: 500}, 500},
+		{100, &Preview{Size: 500}, 100},
+		{0, &Preview{Size: 0}, 0},
+		{300, &Preview{Size: 0}, 300},
+	}
+	for _, c := range cases {
+		if got := receiveLimit(c.max, c.approved); got != c.want {
+			t.Errorf("receiveLimit(%d, %+v) = %d, want %d", c.max, c.approved, got, c.want)
+		}
+	}
+}
+
+type failingCloser struct{ err error }
+
+func (f failingCloser) Close() error { return f.err }
+
+func TestCloseOutputFailureIsAnError(t *testing.T) {
+	boom := errors.New("disk gone")
+	if err := closeOutput(failingCloser{boom}, nil); !errors.Is(err, boom) {
+		t.Fatalf("close failure not reported: %v", err)
+	}
+	if err := closeOutput(failingCloser{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	first := errors.New("first")
+	if err := closeOutput(failingCloser{boom}, first); err != first {
+		t.Fatalf("existing error replaced: %v", err)
+	}
+}
+
+// blockingListener blocks the final callback until released.
+type blockingListener struct {
+	recorder
+	release chan struct{}
+	await   func() error
+	awaited chan error
+}
+
+func (b *blockingListener) OnComplete(total, ms int64, saved string) {
+	<-b.release
+	if b.await != nil {
+		b.awaited <- b.await()
+	}
+}
+
+func TestAwaitDoesNotWaitForDelivery(t *testing.T) {
+	bl := &blockingListener{recorder: *newRecorder(t), release: make(chan struct{}), awaited: make(chan error, 1)}
+	tr, _ := newTransfer(bl)
+	bl.await = tr.Await // a callback may itself call Await
+	tr.finish(nil, "")
+	done := make(chan error, 1)
+	go func() { done <- tr.Await() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Await blocked on callback delivery")
+	}
+	if !tr.Done() {
+		t.Error("Done() false")
+	}
+	close(bl.release)
+	select {
+	case err := <-bl.awaited:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Await inside a callback deadlocked")
+	}
+	waitDelivered(t, tr)
+}
+
+func TestNothingDeliveredAfterFinal(t *testing.T) {
+	rec := newRecorder(t)
+	tr, _ := newTransfer(rec)
+	tr.finish(errors.New("boom"), "")
+	// Late events from a straggling flow goroutine must be dropped.
+	tr.q.push(func(l Listener) { l.OnPhase("late") })
+	tr.q.pushProgress(1, 2)
+	tr.q.pushFinal(func(l Listener) { l.OnComplete(0, 0, "") })
+	waitDelivered(t, tr)
+	if got := rec.names(); len(got) != 1 || got[0] != "error" {
+		t.Fatalf("events = %v", got)
+	}
+}
+
+func TestRelayPromptWithdrawnOnRearm(t *testing.T) {
+	rec := newRecorder(t)
+	tr, ctx := newTransfer(rec)
+	h := &handler{t: tr}
+	res := make(chan conn.RelayAnswer, 1)
+	pctx, cancel := context.WithCancel(ctx)
+	go func() { res <- h.PromptRelayAnswer(pctx) }()
+	waitFor(t, rec.relay, "relay prompt")
+	h.OnRearm(flow.RearmPeerLeft, 1, 5)
+	cancel() // the flow cancels the prompt right after; must not report twice
+	if a := <-res; a != conn.RelayUnavailable {
+		t.Fatalf("answer = %v", a)
+	}
+	tr.finish(nil, "")
+	waitDelivered(t, tr)
+	if n := rec.count("relayclosed"); n != 1 {
+		t.Fatalf("relayclosed = %d (%v)", n, rec.names())
+	}
+	// An answered prompt is never reported closed.
+	rec2 := newRecorder(t)
+	tr2, ctx2 := newTransfer(rec2)
+	h2 := &handler{t: tr2}
+	go func() { res <- h2.PromptRelayAnswer(ctx2) }()
+	waitFor(t, rec2.relay, "relay prompt")
+	tr2.AnswerRelay(true)
+	<-res
+	tr2.finish(nil, "")
+	waitDelivered(t, tr2)
+	if rec2.count("relayclosed") != 0 {
+		t.Errorf("answered prompt reported closed: %v", rec2.names())
+	}
+}
+
+func TestNetworkErrorsNeverContainSeed(t *testing.T) {
+	hs := httptest.NewServer(http.NotFoundHandler())
+	url := hs.URL
+	hs.Close() // connection refused from here on
+	seed, _, _ := crypto.GenerateTransferSeed(false)
+	l, err := ParseLink("abcdefgh-"+seed, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := NewOptions()
+	o.ServerURL = url
+	if _, err := FetchPreview(o, l); err == nil || strings.Contains(err.Error(), seed) {
+		t.Errorf("preview error: %v", err)
+	}
+	rec := newRecorder(t)
+	rr := outDirReq(t.TempDir())
+	tr, err := StartReceive(o, l, rr, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	werr := waitTransfer(t, tr)
+	rec.mu.Lock()
+	all := strings.Join(rec.events, "\n")
+	rec.mu.Unlock()
+	if werr == nil || strings.Contains(werr.Error(), seed) || strings.Contains(all, seed) {
+		t.Errorf("network error leaked or missing: %v / %s", werr, all)
+	}
+	if ErrorCode(werr) != CodeNetwork {
+		t.Errorf("code = %q (%v)", ErrorCode(werr), werr)
 	}
 }

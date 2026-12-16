@@ -7,10 +7,15 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 )
+
+// ErrCandidateAuth means the peer failed candidate authentication: the seed is
+// probably wrong.
+var ErrCandidateAuth = errors.New("candidate authentication failed")
 
 // AuthenticateCandidate proves possession of the session key using fresh,
 // connection-bound challenges. The sender chooses one authenticated transport;
@@ -73,7 +78,7 @@ func AuthenticateCandidate(ctx context.Context, rw io.ReadWriter, keys *DerivedK
 		return nil, fmt.Errorf("candidate proof: %w", err)
 	}
 	if !hmac.Equal(received[:], proof(other)) {
-		return nil, fmt.Errorf("candidate authentication failed")
+		return nil, ErrCandidateAuth
 	}
 	if sender {
 		return func(selectCtx context.Context) error {

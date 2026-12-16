@@ -169,7 +169,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 				senderParallelWebRTC = senderExchange.ParallelWebRTC
 			case signal.TypePeerLeft:
 				h.OnError("Sender disconnected")
-				return nil, fmt.Errorf("peer disconnected")
+				return nil, conn.ErrPeerLeft
 			case signal.TypeError:
 				var e signal.Error
 				if err := env.ParsePayload(&e); err != nil {
@@ -288,7 +288,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	if relayWatch.PeerLeft() {
 		closeEstablishResult(estResult)
 		h.OnError("Sender disconnected")
-		return nil, fmt.Errorf("peer disconnected")
+		return nil, conn.ErrPeerLeft
 	}
 	if err != nil && ctx.Err() == nil {
 		if wErr := relayWatch.Err(); wErr != nil {

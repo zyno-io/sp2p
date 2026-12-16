@@ -4,10 +4,15 @@ package crypto
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 )
+
+// ErrKeyConfirmation means the peer's key confirmation did not verify: the
+// seed is probably wrong, or the exchange was tampered with.
+var ErrKeyConfirmation = errors.New("key confirmation failed — encryption seed may be wrong or MITM detected")
 
 // ConfirmationSize is the size of the HMAC confirmation (SHA-256 output).
 const ConfirmationSize = 32
@@ -68,7 +73,7 @@ func SendConfirmation(ctx context.Context, rw io.ReadWriter, keys *DerivedKeys, 
 
 	// Verify.
 	if !VerifyConfirmation(keys.Confirm, peerRole, senderPub, receiverPub, peerConfirm) {
-		return fmt.Errorf("key confirmation failed — encryption seed may be wrong or MITM detected")
+		return ErrKeyConfirmation
 	}
 
 	return nil

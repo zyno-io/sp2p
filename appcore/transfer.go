@@ -4,6 +4,7 @@ package appcore
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,8 +18,10 @@ import (
 
 // Listener receives transfer events. Every call is delivered from a single
 // dedicated goroutine, in order, never concurrently and never while the core
-// holds internal locks. OnComplete or OnError is always the last call. Do not
-// call Transfer.Await from inside a callback.
+// holds internal locks. OnComplete or OnError is always the last call.
+// Transfer.Await returns when the transfer ends and does not wait for
+// delivery, so the final callback may arrive slightly after Await returns;
+// both carry the same result.
 //
 // Phase strings (OnPhase): connecting, registered, peer_joined, key_exchange,
 // p2p_connecting, p2p_connected, awaiting_approval, transferring, done.
@@ -33,9 +36,14 @@ type Listener interface {
 	OnVerifyCode(code string)
 	OnConnection(method, state, detail string)
 	OnMetadata(name string, size int64, isFolder bool, fileCount int64)
-	OnApprovalNeeded(name string, size int64, isFolder bool, fileCount int64) // receive, no preview to match
+	// OnApprovalNeeded asks the user to accept an incoming transfer that did
+	// not match an approved preview. name is the file name that will be used
+	// (before any " (n)" suffix). size is -1 when the sender is streaming and
+	// the size is unknown. The app must call Transfer.Approve.
+	OnApprovalNeeded(name string, size int64, isFolder bool, fileCount int64)
 	OnProgress(done, total int64)
-	OnRelayPrompt() // the app must call Transfer.AnswerRelay
+	OnRelayPrompt()       // the app must call Transfer.AnswerRelay
+	OnRelayPromptClosed() // a pending relay prompt was withdrawn unanswered (re-arm, peer left, error, cancel); dismiss it
 	OnRearm(reason string, attempt, max int64)
 	OnComplete(totalBytes, durationMs int64, savedPath string)
 	OnError(code, message string)
@@ -109,8 +117,10 @@ func (t *Transfer) Approve(allow bool) {
 	}
 }
 
-// Await blocks until the transfer ends and every callback was delivered. It
-// returns the final error (nil on success), matching the final callback.
+// Await blocks until the transfer ends and returns the final error (nil on
+// success). It does not wait for callback delivery: the final callback (the
+// same result) may arrive slightly after Await returns, so it is safe to call
+// Await from a callback or a coroutine the listener feeds.
 func (t *Transfer) Await() error {
 	<-t.done
 	if t.err == nil {
@@ -119,7 +129,7 @@ func (t *Transfer) Await() error {
 	return t.err
 }
 
-// Done reports whether the transfer has ended and all callbacks were delivered.
+// Done reports whether the transfer has ended.
 func (t *Transfer) Done() bool {
 	select {
 	case <-t.done:
@@ -129,25 +139,28 @@ func (t *Transfer) Done() bool {
 	}
 }
 
-// finish reports the outcome through the listener, then marks the transfer
-// done. The final callback is delivered before Await returns.
+// finish reports the outcome through the listener and marks the transfer
+// done. The final callback is queued after anything already queued, and
+// nothing is delivered after it.
 func (t *Transfer) finish(err error, savedPath string) {
 	t.mu.Lock()
 	t.finished = true
+	pendingRelay := t.relayWait != nil
 	t.relayWait, t.approveCh = nil, nil
 	totalBytes, durationMs := t.totalBytes, t.durationMs
 	cancelled := t.cancelled.Load()
 	t.mu.Unlock()
 
+	if pendingRelay {
+		t.q.push(func(l Listener) { l.OnRelayPromptClosed() })
+	}
 	if err != nil {
 		ce := mapError(err, cancelled)
 		t.err = ce
-		t.q.push(func(l Listener) { l.OnError(ce.code, ce.msg) })
+		t.q.pushFinal(func(l Listener) { l.OnError(ce.code, ce.msg) })
 	} else {
-		t.q.push(func(l Listener) { l.OnComplete(totalBytes, durationMs, savedPath) })
+		t.q.pushFinal(func(l Listener) { l.OnComplete(totalBytes, durationMs, savedPath) })
 	}
-	t.q.close()
-	t.q.wait()
 	t.cancel()
 	close(t.done)
 }
@@ -190,9 +203,12 @@ func (h *handler) OnConnectionMethodsReset() {}
 func (h *handler) OnMetadata(meta *transfer.Metadata) {
 	size := int64(meta.Size)
 	h.t.mu.Lock()
-	h.t.total = size
+	h.t.total = size // 0 for streams: progress then reports an unknown total
 	h.t.mu.Unlock()
 	name, folder, count := displayName(meta.Name), meta.IsFolder, int64(meta.FileCount)
+	if meta.StreamMode {
+		size = -1
+	}
 	h.t.q.push(func(l Listener) { l.OnMetadata(name, size, folder, count) })
 }
 
@@ -245,10 +261,22 @@ func (h *handler) PromptRelayAnswer(ctx context.Context) conn.RelayAnswer {
 		}
 		return conn.RelayDeny
 	case <-ctx.Done():
-		h.t.mu.Lock()
-		h.t.relayWait = nil
-		h.t.mu.Unlock()
+		h.t.withdrawRelay(ch)
 		return conn.RelayUnavailable
+	}
+}
+
+// withdrawRelay closes a pending relay prompt that was not answered. A nil ch
+// withdraws whichever prompt is pending. It reports the withdrawal exactly once.
+func (t *Transfer) withdrawRelay(ch chan bool) {
+	t.mu.Lock()
+	pending := t.relayWait != nil && (ch == nil || t.relayWait == ch)
+	if pending {
+		t.relayWait = nil
+	}
+	t.mu.Unlock()
+	if pending {
+		t.q.push(func(l Listener) { l.OnRelayPromptClosed() })
 	}
 }
 
@@ -262,6 +290,7 @@ func (h *handler) OnRearm(reason string, attempt, max int) {
 	h.t.mu.Lock()
 	h.t.rearmed = true
 	h.t.mu.Unlock()
+	h.t.withdrawRelay(nil)
 	h.t.q.push(func(l Listener) { l.OnRearm(reason, int64(attempt), int64(max)) })
 }
 
@@ -280,14 +309,15 @@ func (h *handler) ApproveMetadata(ctx context.Context, meta *transfer.Metadata) 
 
 // askUser emits OnApprovalNeeded and blocks until Approve or ctx ends.
 func (h *handler) askUser(ctx context.Context, meta *transfer.Metadata) error {
-	if h.version.Load() == 2 {
-		return newError(CodeProtocol, "the sender uses an older sp2p version that cannot wait for approval; ask them to update")
-	}
 	ch := make(chan bool, 1)
 	h.t.mu.Lock()
 	h.t.approveCh = ch
 	h.t.mu.Unlock()
-	name, size, folder, count := displayName(meta.Name), int64(meta.Size), meta.IsFolder, int64(meta.FileCount)
+	name, size, folder, count := savedBase(meta.Name), int64(meta.Size), meta.IsFolder, int64(meta.FileCount)
+	name = safetext.Sanitize(name)
+	if meta.StreamMode {
+		size = -1
+	}
 	h.t.q.push(func(l Listener) { l.OnApprovalNeeded(name, size, folder, count) })
 	select {
 	case allow := <-ch:
@@ -303,26 +333,34 @@ func (h *handler) askUser(ctx context.Context, meta *transfer.Metadata) error {
 	}
 }
 
-// displayName mirrors flow.FetchPreview's name cleaning: the last path
-// segment, sanitized, with "." and ".." treated as no name.
-func displayName(name string) string {
+// savedBase is the name the receiver will save under, before any " (n)"
+// suffix: filepath.Base of the sender's name, with "." and ".." replaced.
+func savedBase(name string) string {
 	name = strings.ReplaceAll(name, "\x00", "")
-	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
-		name = name[i+1:]
+	b := filepath.Base(name)
+	if b == "." || b == "/" || b == ".." || b == string(filepath.Separator) {
+		return "received-file"
 	}
-	if name == "." || name == ".." {
-		name = ""
-	}
-	return safetext.Sanitize(name)
+	return b
 }
 
-// matchesPreview reports whether the sender's metadata is what the preview
-// promised. FileCount is compared only when both sides know it.
+// displayName is the sanitized name shown to the user for what will be saved.
+func displayName(name string) string { return safetext.Sanitize(savedBase(name)) }
+
+// matchesPreview reports whether the sender's metadata is exactly what the
+// app-approved preview promised. Stream mode never matches. The name must also
+// survive sanitizing unchanged and equal what the receiver will save, so a
+// name the user saw differently from what is written never auto-approves.
+// FileCount is compared only when both sides know it.
 func matchesPreview(p *Preview, meta *transfer.Metadata) bool {
 	if meta.StreamMode || p == nil {
 		return false
 	}
-	if displayName(meta.Name) != p.Name || int64(meta.Size) != p.Size || meta.IsFolder != p.IsFolder {
+	base := savedBase(meta.Name)
+	if safetext.Sanitize(base) != base || base != p.Name {
+		return false
+	}
+	if int64(meta.Size) != p.Size || meta.IsFolder != p.IsFolder {
 		return false
 	}
 	if p.FileCount > 0 && meta.FileCount > 0 && int64(meta.FileCount) != p.FileCount {
@@ -361,6 +399,18 @@ func (d *dispatcher) push(f func(Listener)) {
 	d.mu.Unlock()
 }
 
+// pushFinal queues the last event and closes the queue in one step, so
+// nothing can be delivered after it.
+func (d *dispatcher) pushFinal(f func(Listener)) {
+	d.mu.Lock()
+	if !d.closed {
+		d.queue = append(d.queue, f)
+		d.closed = true
+		d.cond.Signal()
+	}
+	d.mu.Unlock()
+}
+
 // pushProgress queues a progress event, replacing one that is still queued.
 func (d *dispatcher) pushProgress(done, total int64) {
 	d.mu.Lock()
@@ -381,13 +431,6 @@ func (d *dispatcher) pushProgress(done, total int64) {
 		l.OnProgress(done, total)
 	})
 	d.cond.Signal()
-}
-
-func (d *dispatcher) close() {
-	d.mu.Lock()
-	d.closed = true
-	d.cond.Signal()
-	d.mu.Unlock()
 }
 
 func (d *dispatcher) wait() { <-d.finished }

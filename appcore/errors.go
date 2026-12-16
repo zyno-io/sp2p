@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zyno-io/sp2p/internal/conn"
+	"github.com/zyno-io/sp2p/internal/crypto"
 	"github.com/zyno-io/sp2p/internal/flow"
 	"github.com/zyno-io/sp2p/internal/signal"
 )
@@ -24,6 +25,8 @@ const (
 	CodeLinkClosed            = "link_closed"
 	CodeDeclined              = "declined" // the local user declined (approval or relay)
 	CodePeerDeclined          = "peer_declined"
+	CodePeerLeft              = "peer_left"
+	CodeWrongCode             = "wrong_code" // key confirmation or candidate authentication failed
 	CodeTransferDetailsChange = "transfer_details_changed"
 	CodeRelayDenied           = "relay_denied"
 	CodeTooLarge              = "too_large"
@@ -79,8 +82,6 @@ func classify(err error) string {
 	var ne net.Error
 	msg := err.Error()
 	switch {
-	case errors.Is(err, context.Canceled):
-		return CodeCancelled
 	case errors.Is(err, flow.ErrSenderOffline):
 		return CodeSenderOffline
 	case errors.Is(err, flow.ErrPreviewUnavailable):
@@ -111,17 +112,31 @@ func classify(err error) string {
 		return CodeRelayDenied
 	case errors.Is(err, flow.ErrMetadataRejected):
 		return CodeDeclined
-	case errors.Is(err, conn.ErrPeerLeft), errors.Is(err, conn.ErrSignalingLost),
+	case errors.Is(err, conn.ErrPeerLeft):
+		return CodePeerLeft
+	case errors.Is(err, crypto.ErrKeyConfirmation), errors.Is(err, crypto.ErrCandidateAuth):
+		return CodeWrongCode
+	case errors.Is(err, conn.ErrSignalingLost),
 		errors.Is(err, conn.ErrPeerRelayTimeout), errors.Is(err, conn.ErrTURNCredentialsTimeout),
-		errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne):
+		errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.As(err, &ne):
+		// A bare context.Canceled here means the flow's own context ended
+		// (peer or connection loss), not a local Cancel, which mapError
+		// handles first.
 		return CodeNetwork
 	case strings.Contains(msg, "receiver declined the transfer"), strings.Contains(msg, "peer cancelled transfer"):
 		return CodePeerDeclined
-	case strings.Contains(msg, "exceeds receive limit"), strings.Contains(msg, "exceeds declared size"):
+	case strings.Contains(msg, "exceeds receive limit"):
 		return CodeTooLarge
+	case strings.Contains(msg, "exceeds declared size"), strings.Contains(msg, "verification mismatch"),
+		strings.Contains(msg, "integrity check failed"):
+		return CodeProtocol
+	case strings.HasPrefix(msg, "fetch preview:"):
+		// Preview HTTP failures (429, 5xx, transport errors).
+		return CodeNetwork
 	case strings.Contains(msg, "signaling server"), strings.Contains(msg, "signaling connection lost"):
 		return CodeNetwork
 	default:
+		// Includes extraction and local I/O errors.
 		return CodeInternal
 	}
 }
