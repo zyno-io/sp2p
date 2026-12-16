@@ -15,6 +15,7 @@ import {
   RELAY_CONSENT_PENDING,
   RELAY_CONSENT_GRANTED,
   RELAY_DENIED_DECLINED,
+  RELAY_DENIED_UNAVAILABLE,
 } from "./relay-consent";
 import { monitorTransfer } from "./diagnostics";
 import { confirmDataChannel } from "./handshake";
@@ -64,7 +65,6 @@ const MULTI_FILE_ARCHIVE_NAME = "sp2p-received-folder.tar";
 const MAX_REARMS = 5;
 // A receiver whose peer's link can be re-armed retries its pairing this often.
 const MAX_RECEIVER_RETRIES = 2;
-const REARM_STATUS = "The receiver disconnected before the transfer started. Waiting for receiver… Keep this tab open.";
 const RECEIVER_RETRY_STATUS = "The connection dropped before the transfer started. Reconnecting…";
 // While the sender re-arms, its ID can be briefly absent or still occupied.
 const REJOIN_WINDOW_MS = 20_000;
@@ -72,6 +72,22 @@ const REJOIN_POLL_MS = 2_000;
 
 // This side's user said no to the relay: retrying would only ask again.
 class RelayDeclinedLocallyError extends Error {}
+
+// The peer refused the relay (relay-denied). reason: "declined" | "unavailable".
+class PeerRelayDeclinedError extends Error {
+  constructor(message: string, readonly reason: string) { super(message); }
+}
+
+// Sender status after a failed pairing, specific to why it failed.
+function rearmStatus(err: unknown): string {
+  const tail = "Waiting for receiver… Keep this tab open.";
+  if (err instanceof PeerRelayDeclinedError) {
+    return err.reason === RELAY_DENIED_UNAVAILABLE
+      ? `The receiver couldn't use the relay (a CLI receiver can rerun with -allow-relay). ${tail}`
+      : `The receiver declined the relay. ${tail}`;
+  }
+  return `The receiver disconnected before the transfer started. ${tail}`;
+}
 
 // Wait for a message type, but also race against server error messages
 // and peer disconnection so rejections are surfaced immediately instead
@@ -146,7 +162,7 @@ type JoinWait = "sender" | "lookup" | "network";
 async function connectAndJoin(
   sessionId: string,
   onWaiting: (kind: JoinWait) => void,
-  opts: { rejoin?: boolean } = {},
+  opts: { rejoin?: boolean; cause?: Error } = {},
 ): Promise<{ client: SignalClient; welcome: Envelope }> {
   const deadline = Date.now() + SENDER_RECONNECT_LIMIT_MS;
   const rejoinDeadline = Date.now() + REJOIN_WINDOW_MS;
@@ -189,7 +205,7 @@ async function connectAndJoin(
         // session_not_found is retryable only when the server says so (it
         // does shortly after a restart, while links are being restored).
         if (opts.rejoin && (err.code === "session_not_found" || err.code === "session_full")) {
-          if (Date.now() >= rejoinDeadline) throw err;
+          if (Date.now() >= rejoinDeadline) throw opts.cause ?? err;
           onWaiting("sender");
           await sleep(REJOIN_POLL_MS);
           continue;
@@ -251,7 +267,11 @@ async function establishP2PWithRetry(
   // user-facing text CLI/rsync/tunnel use (see relay-consent.ts's message
   // table) — neither this function's caller has a separate "OnError"
   // channel, so the thrown Error's message IS what the user sees.
-  const peerFail = (): never => { throw new Error(peerErrorMessage(watch, peerRole)); };
+  const peerFail = (): never => {
+    const message = peerErrorMessage(watch, peerRole);
+    if (watch.state === "declined") throw new PeerRelayDeclinedError(message, watch.denyReason);
+    throw new Error(message);
+  };
   try {
     // Attempt 1: STUN only.
     log(`P2P attempt 1: STUN only (${stun.length} servers, isSender=${isSender})`);
@@ -769,10 +789,11 @@ async function initSend(): Promise<void> {
       const p2pLabel = $(".step-p2p").textContent ?? "";
       const serverWaiting = "Waiting for receiver... Keep this tab open.";
       let rearms = 0;
+      let rearmText = "";
       const onWaitState = (state: ReconnectState) => {
         statusText.textContent = state === "reconnecting"
           ? "Reconnecting to the server… the link still works."
-          : rearms > 0 ? REARM_STATUS : serverWaiting;
+          : rearms > 0 ? rearmText : serverWaiting;
       };
       const pairOnce = async (peer: { client: SignalClient; envelope: Envelope }) => {
         const sigClient = peer.client;
@@ -830,7 +851,7 @@ async function initSend(): Promise<void> {
       let pairing: Awaited<ReturnType<typeof pairOnce>>;
       for (;;) {
         setStepStatus($(".step-wait"), "active");
-        statusText.textContent = rearms > 0 ? REARM_STATUS : serverWaiting;
+        statusText.textContent = rearms > 0 ? rearmText : serverWaiting;
         // A resumable link survives socket drops until it expires; against a
         // server without resume, a dropped socket ends the wait as before.
         const peer = await sender.waitForPeer(onWaitState);
@@ -847,6 +868,7 @@ async function initSend(): Promise<void> {
         } catch (err) {
           if (!mayRearm(err)) throw err;
           rearms++;
+          rearmText = rearmStatus(err);
           log(`pairing failed (${(err as Error).message}); re-arming link (${rearms}/${MAX_REARMS})`);
           pc?.close();
           pc = null;
@@ -856,11 +878,11 @@ async function initSend(): Promise<void> {
           $(".step-p2p").textContent = p2pLabel;
           hide(verifyEl);
           verifyEl.innerHTML = "";
-          statusText.textContent = REARM_STATUS;
+          statusText.textContent = rearmText;
           await sender.rearm(onWaitState);
           sigClient = sender.client;
           show(shareDisplay);
-          statusText.textContent = REARM_STATUS;
+          statusText.textContent = rearmText;
           // Unpaired again: closing the tab cancels the link.
           window.addEventListener("pagehide", onPageHide);
         }
@@ -1104,21 +1126,23 @@ async function initReceive(): Promise<void> {
     const verifyEl = $(".verify-code");
     const p2pLabel = $(".step-p2p").textContent ?? "";
     let retries = 0;
-    let peerResumable = false;
+    // Only a browser sender re-arms its link; a CLI sender does not.
+    let peerRearms = false;
     let stage: "keys" | "p2p" | "confirm" = "keys";
+    // Confirm-stage failures are never retried: a wrong code can surface as
+    // a closed channel, indistinguishable from a dropped peer.
     const retryable = (err: Error): boolean => {
-      if (!peerResumable || retries >= MAX_RECEIVER_RETRIES) return false;
-      if (err instanceof RelayDeclinedLocallyError || /declined/i.test(err.message)) return false;
+      if (!peerRearms || retries >= MAX_RECEIVER_RETRIES || stage === "confirm") return false;
+      if (err instanceof RelayDeclinedLocallyError || err instanceof PeerRelayDeclinedError) return false;
       if (err instanceof SignalError) return false;
       if (stage === "keys") {
         return /^(Peer disconnected|Signaling server disconnected|Connection closed|Timeout waiting for crypto)/.test(err.message);
       }
-      if (stage === "confirm") return !/Key confirmation failed|Candidate|Invalid/.test(err.message);
       return true;
     };
-    const pairOnce = async (rejoin: boolean) => {
+    const pairOnce = async (rejoin: boolean, cause?: Error) => {
       stage = "keys";
-      peerResumable = false; // errors before this attempt's welcome never retry
+      peerRearms = false; // errors before this attempt's welcome never retry
       // Join session and wait for welcome (or error).
       const joined = await connectAndJoin(sessionId, kind => {
         statusText.textContent = rejoin && kind !== "network"
@@ -1128,9 +1152,9 @@ async function initReceive(): Promise<void> {
             : kind === "network"
               ? "Can't reach the server… retrying."
               : "The sender is reconnecting… waiting.";
-      }, { rejoin });
+      }, { rejoin, cause });
       sigClient = joined.client;
-      peerResumable = !!joined.welcome.payload?.peerResumable;
+      peerRearms = !!joined.welcome.payload?.peerResumable && joined.welcome.payload?.peerClientType === "browser";
       statusText.textContent = "";
       setStepStatus($(".step-connect"), "done");
       setStepStatus($(".step-join"), "active");
@@ -1194,13 +1218,15 @@ async function initReceive(): Promise<void> {
       return { cryptoMsg, protocol, keys, myPub, peerPub, dc, pc: peerConn, extraBuffered };
     };
     let pairing: Awaited<ReturnType<typeof pairOnce>>;
+    let lastError: Error | undefined;
     for (let rejoin = false; ; rejoin = true) {
       try {
-        pairing = await pairOnce(rejoin);
+        pairing = await pairOnce(rejoin, lastError);
         break;
       } catch (err) {
         if (!retryable(err as Error)) throw err;
         retries++;
+        lastError = err as Error;
         log(`pairing failed (${(err as Error).message}); rejoining (${retries}/${MAX_RECEIVER_RETRIES})`);
         pc?.close();
         pc = null;

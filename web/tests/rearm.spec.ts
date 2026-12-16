@@ -176,17 +176,22 @@ test("after five re-arms the link is cancelled", async ({ browser }) => {
     const evil = await strangerContext.newPage();
     const late = await lateContext.newPage();
     try {
+      const rearmLogs: string[] = [];
+      sender.on("console", message => { if (message.text().includes("re-arming link")) rearmLogs.push(message.text()); });
       const { code } = await startSender(sender, Buffer.from("burn me"), "burn.bin");
       await evil.goto("/");
       const sessionId = code.split("-")[0];
       for (let i = 0; i < 6; i++) {
         await stranger(evil, sessionId, "leave");
         if (i < 5) {
-          // Wait for the re-arm to finish before the next joiner.
-          await expect(sender.locator(".status-text")).toContainText("receiver disconnected before the transfer started", { timeout: 15_000 });
+          // Wait for this join's re-arm cycle to finish before the next joiner.
+          await expect.poll(() => rearmLogs.length, { timeout: 15_000 }).toBe(i + 1);
+          await expect(sender.locator(".share-display")).toBeVisible({ timeout: 15_000 });
+          await expect(sender.locator(".status-text")).toContainText("Waiting for receiver", { timeout: 15_000 });
         }
       }
       await expect(sender.locator(".error-message")).toBeVisible({ timeout: 15_000 });
+      expect(rearmLogs.length).toBe(5);
 
       await receive(late, code);
       const error = late.locator(".error-message");
