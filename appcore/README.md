@@ -14,7 +14,7 @@ import only this package.
 | `ParseLink(input, defaultServer)` | https, `sp2p://` and bare `id-seed` links |
 | `FetchPreview(opts, link)` | Name, size, folder flag, file count (20 s timeout) |
 | `NewSendRequest()` / `StartSend` | `AddPath`, `AddEntry(name, size, modUnix, Opener)`, `SetName` |
-| `NewReceiveRequest()` / `StartReceive` | `OutputDir`, `MaxBytes`, or `SetOutputFD` for a single file |
+| `NewReceiveRequest()` / `StartReceive` | `OutputDir`, `MaxBytes` (required for streaming senders), `SetApprovedPreview`, or `SetOutputFD` for a single file (the core owns and closes the fd; the request forgets it) |
 | `Transfer` | `Cancel`, `AnswerRelay`, `Approve`, `Await` (Java: `wait` is taken), `Done` |
 | `ErrorCode(err)` | Stable code for errors from this package |
 
@@ -25,20 +25,28 @@ over those types.
 ## Threading
 
 Every `Listener` call comes from one dedicated goroutine, in order, never
-concurrently, never under a core lock. `OnComplete` or `OnError` is last;
-`Await` returns after it was delivered. Progress is coalesced to about 10 per
-second. Do not call `Await` from inside a callback. `Cancel`, `Approve` and
-`AnswerRelay` are safe from any goroutine and are no-ops when nothing is
-pending or after completion.
+concurrently, never under a core lock. `OnComplete` or `OnError` is last and
+nothing is delivered after it. Progress is coalesced to about 10 per second.
+`Await` returns when the transfer ends and does **not** wait for callback
+delivery: the final callback (same result) may arrive slightly after `Await`
+returns, so awaiting from a callback or coroutine is safe. `Cancel`,
+`Approve` and `AnswerRelay` are safe from any goroutine and are no-ops when
+nothing is pending or after completion. `OnRelayPromptClosed` tells the app to
+dismiss a relay prompt that was withdrawn without an answer.
 
 ## Receive gate
 
-The preview is fetched first (best effort). If the sender's metadata matches
-it (display name, size, folder flag; file count when both sides know it), the
-transfer starts without asking and the receive is capped at the preview size.
-A mismatch fails with `transfer_details_changed`. With no preview to match
-(old server, no upload, stream mode) the listener gets `OnApprovalNeeded` and
-the app calls `Approve(true|false)`. A decline fails with `declined`.
+The app fetches the preview (`FetchPreview`), shows it to the user, and passes
+what was shown with `SetApprovedPreview`. The core does not fetch one itself.
+If the sender's metadata matches that preview exactly (name as the receiver
+will save it, size, folder flag; file count when both sides know it) the
+transfer starts without asking and is capped at the preview size. A mismatch
+fails with `transfer_details_changed`. With no approved preview, or for a
+streaming sender (size unknown, reported as `-1`), the listener gets
+`OnApprovalNeeded` and the app calls `Approve(true|false)`; a decline fails
+with `declined`. Streaming senders are never auto-approved and require
+`MaxBytes > 0`. Senders on the legacy v2 protocol are refused with `protocol`
+before any of this, because their sizes are not enforced.
 
 The receiver does not auto-rejoin when the sender drops during pairing (the
 browser receiver does); apps may add it later.
@@ -52,7 +60,8 @@ browser receiver does); apps may add it later.
 
 `invalid_link`, `invalid_request`, `sender_offline`, `preview_unavailable`,
 `preview_invalid` (likely a wrong code), `link_expired`, `link_closed`,
-`declined` (the local user declined), `peer_declined`,
+`declined` (the local user declined), `peer_declined`, `peer_left`,
+`wrong_code` (key confirmation or candidate authentication failed),
 `transfer_details_changed`, `relay_denied`, `too_large`, `cancelled`,
 `network`, `protocol`, `internal`. Messages never contain the seed.
 
@@ -63,6 +72,9 @@ scripts/apps/build-xcframework.sh [version]   # build/apps/Appcore.xcframework (
 scripts/apps/build-aar.sh [version]           # build/apps/appcore.aar (Android SDK + NDK + JDK)
 ```
 
-Both need CGO and use the pinned `go tool gomobile`. The AAR script links with
+Both need CGO. gomobile and gobind are pinned by the separate module in
+`scripts/apps/bind` (so the CLI and server `go.mod` never depend on
+`golang.org/x/mobile`); the scripts install gobind into a temp directory and
+bind from that module, writing nothing outside the repo and the temp dir. The AAR script links with
 `-checklinkname=0` (a pion dependency uses `//go:linkname` into `net`) and
 forces 16 KB page alignment, then verifies it for arm64-v8a and x86_64.
