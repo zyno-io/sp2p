@@ -425,14 +425,10 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	// Channel to learn metadata before consuming the pipe.
 	metaCh := make(chan *transfer.Metadata, 1)
 	receiver.OnMetadata = func(meta *transfer.Metadata) {
+		h.OnMetadata(meta) // before the approver can run
 		metaCh <- meta
-		h.OnMetadata(meta)
 	}
 
-	type recvResult struct {
-		meta *transfer.Metadata
-		err  error
-	}
 	errCh := make(chan recvResult, 1)
 	go func() {
 		meta, err := receiver.Receive(ctx, pw, func(recv uint64) {
@@ -464,6 +460,22 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		// Close the pipe so the receiver goroutine unblocks and exits.
 		pr.CloseWithError(ctx.Err())
 		return nil, ctx.Err()
+	}
+
+	// Let an approving handler veto the transfer before anything is created
+	// or consumed. Nothing has been written to disk or cfg.Writer yet: the
+	// receiver goroutine only blocks on the pipe until we start reading it.
+	if approver, ok := h.(MetadataApprover); ok {
+		h.OnPhaseChanged(PhaseAwaitingApproval)
+		offered := *meta // the approver gets a copy; it cannot alter the transfer
+		aerr := approver.ApproveMetadata(ctx, &offered)
+		if aerr != nil {
+			err := rejectMetadata(ctx, aerr, pr, frw, outputDone, errCh)
+			h.OnError(err.Error())
+			return nil, err
+		}
+		h.OnPhaseChanged(PhaseTransferring)
+		startTime = time.Now() // duration and speed exclude the wait
 	}
 
 	var tmpPath string
@@ -608,4 +620,56 @@ func redialSender(ctx context.Context, dial func() (*signal.Client, error), send
 			return nil, err
 		}
 	}
+}
+
+type recvResult struct {
+	meta *transfer.Metadata
+	err  error
+}
+
+// errDeclinedPipe is what the receiver goroutine sees when the metadata is
+// rejected, so the sender gets a fixed, non-leaky failure reason.
+var errDeclinedPipe = errors.New("receiver declined the transfer")
+
+// rejectMetadata aborts a receive whose metadata was not approved and returns
+// the error to report. If the context ended (user cancel, peer cancel or loss),
+// that cause is returned alone; otherwise aerr is joined with
+// ErrMetadataRejected. The receiver goroutine is unblocked either way and
+// nothing has been created on disk.
+func rejectMetadata(ctx context.Context, aerr error, pr *io.PipeReader, frw transfer.FrameReadWriter, outputDone chan<- error, errCh <-chan recvResult) error {
+	ctxDone := ctx.Err() != nil
+	_, isSession := frw.(*transfer.Session)
+	if isSession && !ctxDone {
+		// Session serializes writes. Send the decline before unblocking the
+		// receiver goroutine, so its own finalize or write error cannot reach
+		// the sender first.
+		transfer.WriteError(frw, errDeclinedPipe.Error())
+	}
+	pr.CloseWithError(errDeclinedPipe)
+	outputDone <- errDeclinedPipe // satisfies Finalize if the transfer has no data
+	if isSession && !ctxDone {
+		// Give the sender a moment to read the decline and close; closing the
+		// transport now could surface a broken pipe on its side instead.
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+	} else {
+		// Plain encrypted stream: let the receiver goroutine finish (it may be
+		// mid-write) before using the frame writer.
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-errCh:
+			transfer.WriteCancel(frw, transfer.CancelUserAbort)
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+	if ctxDone {
+		return context.Cause(ctx)
+	}
+	return errors.Join(ErrMetadataRejected, aerr)
 }

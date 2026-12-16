@@ -4,6 +4,7 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/zyno-io/sp2p/internal/conn"
@@ -66,6 +67,29 @@ type RelayPromptHandler interface {
 	PromptRelayAnswer(ctx context.Context) conn.RelayAnswer
 }
 
+// MetadataApprover is implemented by handlers that gate a receive on the
+// sender's metadata (for example, after showing the user a preview). It is
+// called once, after the metadata arrives and before any output file,
+// directory, temp file, or writer byte is created or consumed. Returning an
+// error aborts the receive: the sender is told the receiver declined, nothing is left
+// on disk, and Receive returns an error matching ErrMetadataRejected and the
+// approver's error. It must return when ctx is canceled. Handlers that do not
+// implement it accept every transfer.
+//
+// If ctx ends while the approver waits (the user canceled, or the peer
+// canceled or was lost), Receive returns that cause, not ErrMetadataRejected.
+//
+// With protocol-2 peers the wait is limited (about 15 s, the sender heartbeat
+// timeout) and ctx is not canceled when the sender dies; protocol-3 peers keep
+// the link alive and cancel ctx on peer loss.
+type MetadataApprover interface {
+	ApproveMetadata(ctx context.Context, meta *transfer.Metadata) error
+}
+
+// ErrMetadataRejected is returned by Receive when a MetadataApprover rejects
+// the sender's metadata.
+var ErrMetadataRejected = errors.New("transfer metadata rejected")
+
 // SignalingStateHandler is implemented by handlers that report changes in the
 // signaling connection while waiting for a peer. States are "reconnecting" and
 // "reconnected" (sender; the share link keeps working), and
@@ -113,13 +137,14 @@ type ParallelLaneReporter interface {
 type Phase string
 
 const (
-	PhaseConnecting    Phase = "connecting"     // connecting to signaling
-	PhaseRegistered    Phase = "registered"     // session registered, waiting for peer (send)
-	PhasePeerJoined    Phase = "peer_joined"    // peer connected (send)
-	PhaseKeyExchange   Phase = "key_exchange"   // exchanging encryption keys
-	PhaseP2PConnecting Phase = "p2p_connecting" // establishing P2P connection
-	PhaseP2PConnected  Phase = "p2p_connected"  // P2P connection established
-	PhaseTransferring  Phase = "transferring"   // transfer in progress
-	PhaseDone          Phase = "done"           // transfer complete
-	PhaseError         Phase = "error"          // error occurred
+	PhaseConnecting       Phase = "connecting"        // connecting to signaling
+	PhaseRegistered       Phase = "registered"        // session registered, waiting for peer (send)
+	PhasePeerJoined       Phase = "peer_joined"       // peer connected (send)
+	PhaseKeyExchange      Phase = "key_exchange"      // exchanging encryption keys
+	PhaseP2PConnecting    Phase = "p2p_connecting"    // establishing P2P connection
+	PhaseP2PConnected     Phase = "p2p_connected"     // P2P connection established
+	PhaseTransferring     Phase = "transferring"      // transfer in progress
+	PhaseAwaitingApproval Phase = "awaiting_approval" // waiting for a MetadataApprover (receive, only with an approver)
+	PhaseDone             Phase = "done"              // transfer complete
+	PhaseError            Phase = "error"             // error occurred
 )
