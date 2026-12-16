@@ -4,6 +4,7 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/zyno-io/sp2p/internal/conn"
@@ -65,6 +66,22 @@ type Handler interface {
 type RelayPromptHandler interface {
 	PromptRelayAnswer(ctx context.Context) conn.RelayAnswer
 }
+
+// MetadataApprover is implemented by handlers that gate a receive on the
+// sender's metadata (for example, after showing the user a preview). It is
+// called once, after the metadata arrives and before any output file,
+// directory, temp file, or writer byte is created or consumed. Returning an
+// error aborts the receive: the sender sees a cancellation, nothing is left
+// on disk, and Receive returns an error matching ErrMetadataRejected and the
+// approver's error. It must return when ctx is canceled. Handlers that do not
+// implement it accept every transfer.
+type MetadataApprover interface {
+	ApproveMetadata(ctx context.Context, meta *transfer.Metadata) error
+}
+
+// ErrMetadataRejected is returned by Receive when a MetadataApprover rejects
+// the sender's metadata.
+var ErrMetadataRejected = errors.New("transfer metadata rejected")
 
 // SignalingStateHandler is implemented by handlers that report changes in the
 // signaling connection while waiting for a peer. States are "reconnecting" and

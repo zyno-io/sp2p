@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestArchiveExpansionQuotaAndAtomicWrapper(t *testing.T) {
@@ -78,5 +79,29 @@ func TestTarInfoIncludesPAXHeaders(t *testing.T) {
 	}
 	if uint64(n) != info.Size {
 		t.Fatalf("serialized size %d, declared %d", n, info.Size)
+	}
+}
+
+func TestExtractAcceptsEntriesArchive(t *testing.T) {
+	r, _, err := NewTarReaderFromEntries([]Entry{
+		memEntry("a/b/c.txt", []byte("c"), time.Unix(1700000000, 0)),
+		memEntry("a/d.txt", []byte("d"), time.Unix(1700000000, 0)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	dest := t.TempDir()
+	staged, err := Extract(r, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := staged.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a/b/c.txt", "a/d.txt"} {
+		if _, err := os.Stat(filepath.Join(dest, filepath.FromSlash(name))); err != nil {
+			t.Errorf("%s missing: %v", name, err)
+		}
 	}
 }

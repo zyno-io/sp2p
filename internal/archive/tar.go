@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zyno-io/sp2p/internal/fileutil"
 )
@@ -47,6 +49,170 @@ func NewTarReader(paths []string) (*TarReader, TarInfo, error) {
 		return nil
 	})
 	return reader, info, nil
+}
+
+// Entry is one item of an archive built without filesystem paths, such as an
+// item handed over by a mobile share sheet.
+type Entry struct {
+	Name    string    // archive path, "/"-separated, relative; may contain subdirectories
+	Size    int64     // exact byte length Open must yield
+	ModTime time.Time // modification time recorded in the archive
+	// Open is called lazily, once, when the entry is written. The reader is
+	// always closed.
+	Open func() (io.ReadCloser, error)
+}
+
+// NewTarReaderFromEntries streams entries as a tar archive. Like NewTarReader
+// it reports the exact archive size up front. Parent directories implied by
+// nested names get directory headers. Names are validated up front; sources are
+// opened only as each entry is written, and a source yielding a different
+// number of bytes than Size fails the archive, naming the entry.
+func NewTarReaderFromEntries(entries []Entry) (*TarReader, TarInfo, error) {
+	if len(entries) == 0 {
+		return nil, TarInfo{}, errors.New("no archive entries")
+	}
+	if len(entries) > maxEntries {
+		return nil, TarInfo{}, fmt.Errorf("too many archive entries: %d (max %d)", len(entries), maxEntries)
+	}
+
+	type item struct {
+		header tar.Header
+		entry  *Entry // nil for directories
+	}
+	var items []item
+	var info TarInfo
+	files := make(map[string]bool, len(entries))
+	dirs := make(map[string]bool)
+	total := 0
+
+	add := func(it item) error {
+		total++
+		if total > maxEntries {
+			return fmt.Errorf("too many archive entries including directories (max %d)", maxEntries)
+		}
+		var counter headerCounter
+		tw := tar.NewWriter(&counter)
+		if err := tw.WriteHeader(&it.header); err != nil {
+			return fmt.Errorf("encoding tar header for %q: %w", it.header.Name, err)
+		}
+		if err := info.addBytes(counter.bytes + (uint64(it.header.Size)+511)&^uint64(511)); err != nil {
+			return err
+		}
+		if it.entry != nil {
+			info.FileCount++
+		}
+		items = append(items, it)
+		return nil
+	}
+
+	for i := range entries {
+		e := &entries[i]
+		if err := validateEntryName(e.Name); err != nil {
+			return nil, TarInfo{}, err
+		}
+		if e.Size < 0 {
+			return nil, TarInfo{}, fmt.Errorf("archive entry %q has negative size", e.Name)
+		}
+		if e.Open == nil {
+			return nil, TarInfo{}, fmt.Errorf("archive entry %q has no Open function", e.Name)
+		}
+		if files[e.Name] || dirs[e.Name] {
+			return nil, TarInfo{}, fmt.Errorf("duplicate or conflicting archive entry %q", e.Name)
+		}
+		files[e.Name] = true
+
+		// Implicit parent directories, outermost first.
+		parts := strings.Split(e.Name, "/")
+		for j := 1; j < len(parts); j++ {
+			dir := strings.Join(parts[:j], "/")
+			if files[dir] {
+				return nil, TarInfo{}, fmt.Errorf("archive entry %q conflicts with file %q", e.Name, dir)
+			}
+			if dirs[dir] {
+				continue
+			}
+			dirs[dir] = true
+			h := tar.Header{Typeflag: tar.TypeDir, Name: dir, Mode: 0o755, ModTime: e.ModTime}
+			if err := add(item{header: h}); err != nil {
+				return nil, TarInfo{}, err
+			}
+		}
+		h := tar.Header{Typeflag: tar.TypeReg, Name: e.Name, Mode: 0o644, Size: e.Size, ModTime: e.ModTime}
+		if err := add(item{header: h, entry: e}); err != nil {
+			return nil, TarInfo{}, err
+		}
+	}
+	if err := info.addBytes(1024); err != nil { // end-of-archive marker
+		return nil, TarInfo{}, err
+	}
+
+	reader := newTarReader(func(tw *tar.Writer) error {
+		for i := range items {
+			it := &items[i]
+			if it.entry == nil {
+				if err := tw.WriteHeader(&it.header); err != nil {
+					return fmt.Errorf("archiving %q: %w", it.header.Name, err)
+				}
+				continue
+			}
+			if err := writeFromEntry(tw, &it.header, it.entry); err != nil {
+				return fmt.Errorf("archiving %q: %w", it.header.Name, err)
+			}
+		}
+		return nil
+	})
+	return reader, info, nil
+}
+
+func writeFromEntry(tw *tar.Writer, header *tar.Header, e *Entry) (retErr error) {
+	rc, err := e.Open()
+	if err != nil {
+		return fmt.Errorf("opening source: %w", err)
+	}
+	defer func() {
+		if err := rc.Close(); retErr == nil && err != nil {
+			retErr = fmt.Errorf("closing source: %w", err)
+		}
+	}()
+	if err := tw.WriteHeader(header); err != nil {
+		return err
+	}
+	// Read one byte past Size so oversized sources are detected.
+	n, err := io.Copy(tw, io.LimitReader(rc, header.Size+1))
+	if errors.Is(err, tar.ErrWriteTooLong) || (err == nil && n > header.Size) {
+		return fmt.Errorf("source yielded more than the declared %d bytes", header.Size)
+	}
+	if err != nil {
+		return err
+	}
+	if n < header.Size {
+		return fmt.Errorf("source yielded %d bytes, declared %d", n, header.Size)
+	}
+	return nil
+}
+
+func validateEntryName(name string) error {
+	switch {
+	case name == "":
+		return errors.New("archive entry has an empty name")
+	case strings.ContainsAny(name, "\x00\\"):
+		return fmt.Errorf("archive entry name %q contains a NUL or backslash", name)
+	case strings.HasPrefix(name, "/"):
+		return fmt.Errorf("archive entry name %q is absolute", name)
+	case path.Clean(name) != name:
+		return fmt.Errorf("archive entry name %q is not clean", name)
+	case len(name) > maxPathLen:
+		return fmt.Errorf("archive entry name too long: %d bytes (max %d)", len(name), maxPathLen)
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == ".." || part == "." {
+			return fmt.Errorf("archive entry name %q has a %q segment", name, part)
+		}
+	}
+	if pathDepth(name) > maxPathDepth {
+		return fmt.Errorf("archive entry name %q too deep (max depth %d)", name, maxPathDepth)
+	}
+	return validateTarPath(name)
 }
 
 // NewStreamingTarReader walks the selected paths as the archive is read.

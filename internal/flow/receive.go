@@ -429,10 +429,6 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		h.OnMetadata(meta)
 	}
 
-	type recvResult struct {
-		meta *transfer.Metadata
-		err  error
-	}
 	errCh := make(chan recvResult, 1)
 	go func() {
 		meta, err := receiver.Receive(ctx, pw, func(recv uint64) {
@@ -464,6 +460,15 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		// Close the pipe so the receiver goroutine unblocks and exits.
 		pr.CloseWithError(ctx.Err())
 		return nil, ctx.Err()
+	}
+
+	// Let an approving handler veto the transfer before anything is created
+	// or consumed. Nothing has been written to disk or cfg.Writer yet: the
+	// receiver goroutine only blocks on the pipe until we start reading it.
+	if approver, ok := h.(MetadataApprover); ok {
+		if aerr := approver.ApproveMetadata(ctx, meta); aerr != nil {
+			return nil, rejectMetadata(ctx, aerr, pr, frw, outputDone, errCh)
+		}
 	}
 
 	var tmpPath string
@@ -608,4 +613,31 @@ func redialSender(ctx context.Context, dial func() (*signal.Client, error), send
 			return nil, err
 		}
 	}
+}
+
+type recvResult struct {
+	meta *transfer.Metadata
+	err  error
+}
+
+// errDeclinedPipe is what the receiver goroutine sees when the metadata is
+// rejected, so the sender gets a fixed, non-leaky failure reason.
+var errDeclinedPipe = errors.New("receiver declined the transfer")
+
+// rejectMetadata aborts a receive whose metadata was not approved. It unblocks
+// and drains the receiver goroutine (so no frame writes race), tells the sender
+// the receiver cancelled, and returns aerr joined with ErrMetadataRejected.
+func rejectMetadata(ctx context.Context, aerr error, pr *io.PipeReader, frw transfer.FrameReadWriter, outputDone chan<- error, errCh <-chan recvResult) error {
+	pr.CloseWithError(errDeclinedPipe)
+	outputDone <- errDeclinedPipe // satisfies Finalize if the transfer has no data
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-errCh:
+		// Receiver goroutine finished; the frame writer is ours again.
+		transfer.WriteCancel(frw, transfer.CancelUserAbort)
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return errors.Join(ErrMetadataRejected, aerr)
 }
