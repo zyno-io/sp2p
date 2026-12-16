@@ -238,6 +238,42 @@ func (l *SenderLink) WaitForPeer(ctx context.Context) (*Client, *PeerJoined, err
 	}
 }
 
+// CanRearm reports whether Rearm can resume this link, which requires the
+// server to have issued a resume token.
+func (l *SenderLink) CanRearm() bool { return l.resumable() }
+
+// Rearm abandons the current signaling client, typically paired with a
+// receiver whose pairing failed, without telling the server the sender gave
+// up, then resumes the same session on a new socket. It returns once the link
+// is waiting for a peer again, so WaitForPeer can be called again. The
+// session ID, seed and share URL stay valid; file info is re-sent. Terminal
+// errors match reconnect: ErrLinkExpired, a non-retryable *ServerError
+// (link closed, not recognized), or the context error.
+func (l *SenderLink) Rearm(ctx context.Context) error {
+	if !l.resumable() {
+		return errors.New("share link cannot be re-armed: server issued no resume token")
+	}
+	// Closing the old client ends its read loop; the link only ever reads
+	// the current client, so nothing from it can reach the new one.
+	_ = l.Client().Close()
+	return l.reconnectWith(ctx, false)
+}
+
+// Cancel best-effort tells the server the sender gave up, so receivers do not
+// wait out the reconnect grace period and the link stops working. It is a
+// no-op against servers without resume support.
+func (l *SenderLink) Cancel() {
+	if !l.resumable() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cancelCloseTimeout)
+	err := l.Client().Send(ctx, TypeClose, Close{Reason: CloseReasonCancel})
+	cancel()
+	if err != nil {
+		l.cancelWhileDisconnected()
+	}
+}
+
 // closeCancelled tells the server the sender gave up so receivers do not
 // wait out the reconnect grace period.
 func (l *SenderLink) closeCancelled() {
@@ -271,7 +307,16 @@ func (l *SenderLink) setState(state string) {
 
 // reconnect resumes the session on a fresh socket, retrying with backoff.
 func (l *SenderLink) reconnect(ctx context.Context) error {
-	l.setState("reconnecting")
+	return l.reconnectWith(ctx, true)
+}
+
+// reconnectWith is reconnect; announce controls whether the "reconnecting"
+// and "reconnected" states are reported (a deliberate re-arm is not an
+// outage).
+func (l *SenderLink) reconnectWith(ctx context.Context, announce bool) error {
+	if announce {
+		l.setState("reconnecting")
+	}
 	l.mu.Lock()
 	// A connection that dropped quickly after its resume is not healthy:
 	// keep backing off instead of retrying immediately.
@@ -312,7 +357,9 @@ func (l *SenderLink) reconnect(ctx context.Context) error {
 			l.mu.Lock()
 			l.stable = false
 			l.mu.Unlock()
-			l.setState("reconnected")
+			if announce {
+				l.setState("reconnected")
+			}
 			return nil
 		}
 		if ctx.Err() != nil {
