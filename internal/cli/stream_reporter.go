@@ -13,6 +13,7 @@ import (
 	"github.com/zyno-io/sp2p/internal/conn"
 	"github.com/zyno-io/sp2p/internal/crypto"
 	"github.com/zyno-io/sp2p/internal/flow"
+	"github.com/zyno-io/sp2p/internal/safetext"
 )
 
 // StreamConfig contains common options for CLI-only duplex applications.
@@ -108,7 +109,7 @@ func (r *streamReporter) log(message string) {
 	if r.verbose {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		fmt.Fprintln(os.Stderr, SanitizeTerminalText(message))
+		fmt.Fprintln(os.Stderr, safetext.Sanitize(message))
 	}
 }
 
@@ -124,7 +125,7 @@ func (r *streamReporter) ready(endpoint string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if endpoint != "" {
-		fmt.Fprintf(os.Stderr, "Ready: %s (one connection)\n", SanitizeTerminalText(endpoint))
+		fmt.Fprintf(os.Stderr, "Ready: %s (one connection)\n", safetext.Sanitize(endpoint))
 	}
 }
 

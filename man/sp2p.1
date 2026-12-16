@@ -9,7 +9,7 @@ sp2p \- secure peer-to-peer file transfer, rsync, and tunnels
 .br
 .B sp2p receive
 .RI [ flags ]
-.I CODE
+.I CODE | LINK
 .br
 .B sp2p rsync send
 .RI [ flags ]
@@ -96,7 +96,22 @@ Use
 to read from stdin.
 .TP
 .B receive
-Receive a transfer using the sender's code.
+Receive a transfer using the sender's code or full link
+.RI ( https://HOST/r#CODE ,
+.IR sp2p://HOST/r#CODE ,
+or
+.IR sp2p://HOST/r?c=CODE ).
+Quote a link so the shell does not treat
+.B #
+as a comment.
+A link names its server, which is used for that run.
+It is an error if
+.BR \-server ,
+.BR SP2P_SERVER ,
+or the config file names a different server;
+only the built-in default server yields to the link.
+The same applies to the code arguments of
+.BR "rsync recv" " and " "tunnel connect" .
 .B recv
 is accepted as an alias.
 .TP
@@ -819,6 +834,14 @@ Receive a file using the transfer code:
 .RS
 .nf
 $ sp2p receive abc-def-ghi
+.fi
+.RE
+.PP
+Receive using the full link:
+.PP
+.RS
+.nf
+$ sp2p receive 'https://sp2p.io/r#abc-def-ghi'
 .fi
 .RE
 .PP

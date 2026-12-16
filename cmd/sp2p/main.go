@@ -17,6 +17,7 @@ import (
 	"github.com/zyno-io/sp2p/internal/cli"
 	"github.com/zyno-io/sp2p/internal/config"
 	"github.com/zyno-io/sp2p/internal/conn"
+	"github.com/zyno-io/sp2p/internal/safetext"
 )
 
 var version = "dev"
@@ -32,7 +33,7 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if err := cli.RsyncStdioHelper(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "SP2P rsync transport: %s\n", cli.SanitizeTerminalText(err.Error()))
+			fmt.Fprintf(os.Stderr, "SP2P rsync transport: %s\n", safetext.Sanitize(err.Error()))
 			os.Exit(1)
 		}
 		return
@@ -80,6 +81,7 @@ func main() {
 		base = cfg.Server
 	}
 	serverURL := envOr("SP2P_SERVER", base)
+	serverFromBuildDefault = cfg.Server == "" && os.Getenv("SP2P_SERVER") == ""
 
 	baseURLDefault := ""
 	if cfg.URL != "" {
@@ -258,7 +260,7 @@ func runReceive(ctx context.Context, cfg config.Config, serverURL string) error 
 	statusFile := fs.String("status-file", "", "write the latest JSON status snapshot to this file (requires -format json)")
 	showUsage := func() {
 		fs.SetOutput(os.Stderr)
-		fmt.Fprintf(os.Stderr, "Usage: sp2p receive [flags] <CODE>\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "Usage: sp2p receive [flags] <CODE|LINK>\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	fs.Usage = func() {
@@ -292,6 +294,11 @@ func runReceive(ctx context.Context, cfg config.Config, serverURL string) error 
 		return commandFailure(output, "receive", fmt.Errorf("parallel must be 0-6, got %d", *parallel))
 	}
 
+	code, err := resolveLinkArg(fs, server, fs.Arg(0))
+	if err != nil {
+		return commandFailure(output, "receive", err)
+	}
+
 	transportMode, err := parseTransport(*transport)
 	if err != nil {
 		return commandFailure(output, "receive", err)
@@ -300,7 +307,7 @@ func runReceive(ctx context.Context, cfg config.Config, serverURL string) error 
 	return cli.Receive(ctx, cli.ReceiveConfig{
 		MaxReceiveBytes: *maxReceive, MaxExtractBytes: *maxExtract,
 		ServerURL:     deriveWSURL(*server),
-		Code:          fs.Arg(0),
+		Code:          code,
 		OutputDir:     *outputDir,
 		Stdout:        *stdout,
 		Transport:     transportMode,
@@ -321,11 +328,11 @@ func printUsage() {
 
 Usage:
   sp2p send [flags] <file|folder|...|->      Send files, a folder, or stdin
-  sp2p receive [flags] <CODE>                Receive a transfer
+  sp2p receive [flags] <CODE|LINK>           Receive a transfer (code or full link)
   sp2p rsync send [flags] -- <rsync args>    Sync with rsync (creates the code)
-  sp2p rsync recv [flags] <CODE> <dir>       Receive an rsync sync
+  sp2p rsync recv [flags] <CODE|LINK> <dir>  Receive an rsync sync
   sp2p tunnel serve [flags] --to <endpoint>  Share a TCP/Unix endpoint or stdio
-  sp2p tunnel connect [flags] <CODE>         Open a local endpoint or stdio
+  sp2p tunnel connect [flags] <CODE|LINK>    Open a local endpoint or stdio
   sp2p version                               Show version
 
 Agent automation:
@@ -361,7 +368,7 @@ func emitCommandError(machineOutput bool, eventOutput, role string, err error) {
 		cli.EmitMachineFailure(machineEventWriter(eventOutput), role, err)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "Error: %s\n", cli.SanitizeTerminalText(err.Error()))
+	fmt.Fprintf(os.Stderr, "Error: %s\n", safetext.Sanitize(err.Error()))
 }
 
 func commandFailure(output cli.OutputConfig, role string, err error) error {
