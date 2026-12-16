@@ -31,7 +31,9 @@ denied-peer-ip=169.254.0.0-169.254.255.255
 denied-peer-ip=172.16.0.0-172.31.255.255
 denied-peer-ip=192.168.0.0-192.168.255.255
 denied-peer-ip=224.0.0.0-255.255.255.255
-denied-peer-ip=::-::1
+# Do not add an IPv6 loopback range such as ::-::1 here. coturn 4.18 matches
+# it against every IPv4 peer and refuses all relaying; loopback is already
+# denied by default.
 denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 denied-peer-ip=ff00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
