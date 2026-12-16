@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,6 +34,10 @@ var (
 	// re-arming (a receiver may be waiting for the link to come back).
 	rearmBackoffBase = 100 * time.Millisecond
 	rearmBackoffMax  = 500 * time.Millisecond
+	// rearmFastWindow is how long after a Rearm call the short backoff applies
+	// (to session_busy and connection-level failures only); after it, and for
+	// rate-limit/busy replies at any time, the normal reconnect backoff rules.
+	rearmFastWindow = 20 * time.Second
 	// rearmAnnounceAfter is how long a re-arm may take before the
 	// "reconnecting" state is reported.
 	rearmAnnounceAfter = 3 * time.Second
@@ -358,7 +363,7 @@ func (l *SenderLink) reconnectWith(ctx context.Context, rearm bool) error {
 	var stable bool
 	var backoff time.Duration
 	if rearm {
-		stable, backoff = true, rearmBackoffBase
+		stable, backoff = true, reconnectBase
 		l.backoff = reconnectBase
 	} else {
 		// A connection that dropped quickly after its resume is not healthy:
@@ -371,14 +376,12 @@ func (l *SenderLink) reconnectWith(ctx context.Context, rearm bool) error {
 		backoff = l.backoff
 	}
 	l.mu.Unlock()
-	maxBackoff := reconnectMax
-	if rearm {
-		maxBackoff = rearmBackoffMax
-	}
+	rearmStart := time.Now()
+	fastBackoff := rearmBackoffBase
 	var wait time.Duration // first attempt is immediate only after a stable connection
 	if !stable {
 		wait = time.Duration(rand.Int64N(int64(backoff) + 1))
-		backoff = min(backoff*2, maxBackoff)
+		backoff = min(backoff*2, reconnectMax)
 		l.mu.Lock()
 		l.backoff = backoff
 		l.mu.Unlock()
@@ -416,14 +419,26 @@ func (l *SenderLink) reconnectWith(ctx context.Context, rearm bool) error {
 		if errors.As(err, &se) && !retryableCode(se.Code) {
 			return se
 		}
-		wait = time.Duration(rand.Int64N(int64(backoff) + 1))
-		if rearm {
-			retryAfter = min(retryAfter, maxBackoff) // receivers rejoin for only a short while
+		// The expected teardown race after a re-arm (session_busy) and plain
+		// connection failures retry quickly for a short while. Rate-limit and
+		// busy replies, and everything after the window, use the normal
+		// backoff and honor the server's retry hint.
+		if rearm && time.Since(rearmStart) < rearmFastWindow && fastRetry(se, err) {
+			wait = time.Duration(rand.Int64N(int64(fastBackoff) + 1))
+			fastBackoff = min(fastBackoff*2, rearmBackoffMax)
+			if se != nil {
+				retryAfter = min(retryAfter, rearmBackoffMax)
+			}
+			if retryAfter > wait {
+				wait = retryAfter
+			}
+			continue
 		}
+		wait = time.Duration(rand.Int64N(int64(backoff) + 1))
 		if retryAfter > wait {
 			wait = retryAfter
 		}
-		backoff = min(backoff*2, maxBackoff)
+		backoff = min(backoff*2, reconnectMax)
 		l.mu.Lock()
 		l.backoff = backoff
 		l.mu.Unlock()
@@ -439,6 +454,17 @@ func (l *SenderLink) cancelWhileDisconnected() {
 		return
 	}
 	_ = l.Client().Send(ctx, TypeClose, Close{Reason: CloseReasonCancel})
+}
+
+// fastRetry reports whether a failed resume during a re-arm's fast window
+// may retry quickly: session_busy, or a connection-level failure that is not
+// an HTTP 429/503 refusal.
+func fastRetry(se *ServerError, err error) bool {
+	if se != nil {
+		return se.Code == ErrCodeSessionBusy
+	}
+	msg := err.Error()
+	return !strings.Contains(msg, "got 429") && !strings.Contains(msg, "got 503")
 }
 
 func retryableCode(code string) bool {

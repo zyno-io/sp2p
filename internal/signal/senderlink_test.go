@@ -912,3 +912,88 @@ func TestSenderLink_RearmUsesShortBackoffAndLateAnnounce(t *testing.T) {
 		t.Errorf("states = %v, want reconnecting, reconnected", got)
 	}
 }
+
+func TestSenderLink_RearmHonorsServerBusyRetryAfter(t *testing.T) {
+	shrinkTimers(t)
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		if n == 0 {
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+			waitClosed(c)
+			return
+		}
+		srvWrite(t, c, TypeError, Error{Code: errCodeServerBusy, Message: "busy", RetryAfterMs: 10000})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	if err := link.Rearm(ctx); err == nil {
+		t.Fatal("Rearm succeeded against a busy server")
+	}
+	// The initial connection, one re-arm attempt, and the best-effort cancel
+	// attempt on context expiry; never a fast-retry storm.
+	if got := srv.count.Load(); got > 3 {
+		t.Errorf("connections = %d, want at most 3", got)
+	}
+}
+
+func TestSenderLink_RearmFastRetryWindow(t *testing.T) {
+	oldBase, oldMax, oldWin := rearmBackoffBase, rearmBackoffMax, rearmFastWindow
+	oldRB, oldRM := reconnectBase, reconnectMax
+	rearmBackoffBase, rearmBackoffMax, rearmFastWindow = 5*time.Millisecond, 5*time.Millisecond, 500*time.Millisecond
+	reconnectBase, reconnectMax = 400*time.Millisecond, 400*time.Millisecond
+	t.Cleanup(func() {
+		rearmBackoffBase, rearmBackoffMax, rearmFastWindow = oldBase, oldMax, oldWin
+		reconnectBase, reconnectMax = oldRB, oldRM
+	})
+	var mu sync.Mutex
+	var at []time.Duration
+	var start time.Time
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		if n == 0 {
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+			waitClosed(c)
+			return
+		}
+		mu.Lock()
+		at = append(at, time.Since(start))
+		mu.Unlock()
+		srvWrite(t, c, TypeError, Error{Code: ErrCodeSessionBusy, Message: "busy"})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	start = time.Now()
+	_ = link.Rearm(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	var inWindow, after int
+	for _, d := range at {
+		if d < 500*time.Millisecond {
+			inWindow++
+		} else {
+			after++
+		}
+	}
+	if inWindow < 10 {
+		t.Errorf("only %d attempts in the fast window", inWindow)
+	}
+	if after > 12 {
+		t.Errorf("%d attempts after the fast window: backoff not applied", after)
+	}
+}
