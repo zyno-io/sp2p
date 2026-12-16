@@ -115,6 +115,13 @@ type RearmHandler interface {
 	OnRearm(reason string, attempt, max int)
 }
 
+// PeerHandler is implemented by handlers that want the connected peer's client
+// type ("cli", "web", ...) as soon as it is known. It is an unauthenticated
+// hint, like the transport selection that already uses it.
+type PeerHandler interface {
+	OnPeerClientType(clientType string)
+}
+
 // Re-arm reasons passed to RearmHandler.OnRearm.
 const (
 	RearmPeerLeft          = "peer_left"           // the receiver left during pairing

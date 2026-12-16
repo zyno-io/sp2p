@@ -29,6 +29,7 @@ type ReceiveConfig struct {
 	Writer          io.Writer // Alternative: write to this instead of OutputDir (e.g., stdout)
 	RelayOK         bool      // Allow TURN relay without prompting
 	ClientVersion   string    // Client version for update check
+	ClientApp       string    // native host app id ("desktop", "ios", "android"); empty for the CLI
 	Transport       string    // conn.TransportAuto, conn.TransportTCP, or conn.TransportWebRTC
 	Parallel        int       // connections: 0=auto, 1=single, 2-6=request count (WebRTC auto uses up to 8)
 	MaxReceiveBytes uint64    // zero = 1 TiB
@@ -74,6 +75,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 			ClientType: signal.ClientTypeCLI,
 			ClientOS:   runtime.GOOS,
 			ClientArch: runtime.GOARCH,
+			ClientApp:  cfg.ClientApp,
 		}); err != nil {
 			c.Close()
 			return nil, fmt.Errorf("sending join: %w", err)
@@ -146,6 +148,9 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 					iceServers = w.ICEServers
 					turnAvailable = w.TURNAvailable
 					peerClientType = w.PeerClientType
+					if peers, ok := h.(PeerHandler); ok {
+						peers.OnPeerClientType(peerClientType)
+					}
 					if semver.IsNewer(cfg.ClientVersion, w.ServerVersion) {
 						h.OnUpdateAvailable(cfg.ClientVersion, w.ServerVersion)
 					}
