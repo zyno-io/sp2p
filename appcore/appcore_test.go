@@ -667,6 +667,7 @@ func TestOutputFDRejectsFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer dst.Close() // Windows can't remove an open file
 	fd, _ := dupFD(dst)
 	rr := NewReceiveRequest()
 	rr.SetOutputFD(fd)
