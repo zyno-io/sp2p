@@ -28,23 +28,23 @@ func (e *terminalPairing) Unwrap() error { return e.err }
 
 // classifyPairing reports whether a failure before key confirmation may be
 // recovered by re-arming the link, and the OnRearm reason. Context
-// cancellation, the local user declining the relay, this side being unable
-// to relay, and errors marked terminalPairing are never recoverable.
+// the local user declining the relay and errors marked terminalPairing are
+// never recoverable. Real cancellation is the caller's ctx.Err() check: an
+// internal timeout that surfaces context.DeadlineExceeded is a failed
+// pairing like any other. A peer that asks for a relay this side cannot
+// provide is the peer's doing, so it re-arms too.
 func classifyPairing(err error) (reason string, rearmable bool) {
 	var t *terminalPairing
 	switch {
 	case err == nil,
 		errors.As(err, &t),
-		errors.Is(err, context.Canceled),
-		errors.Is(err, context.DeadlineExceeded),
-		errors.Is(err, conn.ErrRelayNotAllowed),
-		errors.Is(err, conn.ErrPeerRelayUnusable):
+		errors.Is(err, conn.ErrRelayNotAllowed):
 		return "", false
 	case errors.Is(err, conn.ErrPeerLeft):
 		return RearmPeerLeft, true
 	case errors.Is(err, conn.ErrPeerDeclinedRelay):
 		return RearmPeerDeclinedRelay, true
-	case errors.Is(err, conn.ErrPeerRelayTimeout), errors.Is(err, conn.ErrTURNCredentialsTimeout):
+	case errors.Is(err, conn.ErrPeerRelayTimeout), errors.Is(err, conn.ErrTURNCredentialsTimeout), errors.Is(err, conn.ErrPeerRelayUnusable):
 		return RearmRelayUnavailable, true
 	default:
 		return RearmPairingFailed, true

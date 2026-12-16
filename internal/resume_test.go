@@ -5,6 +5,7 @@ package internal
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -301,6 +302,7 @@ type rearmEnv struct {
 	direct  string
 	code    string
 	session string
+	seed    []byte
 	sh      *resumeHandler
 	sendErr chan error
 	payload []byte
@@ -341,8 +343,12 @@ func startRearmSend(t *testing.T, ctx context.Context, maxRearms int, keyTimeout
 	case <-ctx.Done():
 		t.Fatal("no transfer code")
 	}
-	e.session, _, err = crypto.ParseCode(e.code)
+	var seedEncoded string
+	e.session, seedEncoded, err = crypto.ParseCode(e.code)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if e.seed, err = crypto.DecodeTransferSeed(seedEncoded); err != nil {
 		t.Fatal(err)
 	}
 	<-e.sh.phases // initial registration
@@ -443,6 +449,9 @@ func TestRearm_ReceiverKilledMidHandshake(t *testing.T) {
 	if got := e.sh.rearmReasons(); len(got) != 1 || got[0] != flow.RearmPeerLeft {
 		t.Errorf("rearms = %v, want [peer_left]", got)
 	}
+	if _, errs := e.sh.snapshot(); len(errs) != 0 {
+		t.Errorf("errors reported across a re-arm: %v", errs)
+	}
 }
 
 func TestRearm_SilentStrangerTimesOut(t *testing.T) {
@@ -496,6 +505,11 @@ func TestRearm_ExhaustionCancelsLink(t *testing.T) {
 			var se signal.Error
 			env.ParsePayload(&se)
 			if se.Code == signal.ErrCodeSessionNotFound || se.Code == signal.ErrCodeLinkClosed {
+				// A cancelled link is tombstoned: no retry hint. A merely
+				// detached one would say to retry.
+				if se.RetryAfterMs != 0 {
+					t.Fatalf("late join got a retry hint (%dms): the link was detached, not cancelled", se.RetryAfterMs)
+				}
 				return
 			}
 		}
@@ -523,5 +537,75 @@ func TestRearm_DisabledFailsLikeBefore(t *testing.T) {
 	}
 	if got := e.sh.rearmReasons(); len(got) != 0 {
 		t.Errorf("rearmed with MaxRearms=0: %v", got)
+	}
+}
+
+func validCrypto(e *rearmEnv, c *signal.Client) {
+	e.t.Helper()
+	kp, err := crypto.GenerateTransferReceiver(e.seed)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	c.Send(e.ctx, signal.TypeCrypto, signal.CryptoExchange{PublicKey: kp.Public, MLKEM768: kp.KEMPublic})
+}
+
+// A stranger that sends a well-formed key exchange and then goes silent makes
+// connection establishment time out (an internal context deadline); that must
+// re-arm, not end the send.
+func TestRearm_SilentAfterCryptoThenRealReceiver(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits out the 30 s connection timeout")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	e := startRearmSend(t, ctx, 5, 0)
+	stranger := e.join()
+	defer stranger.Close()
+	validCrypto(e, stranger)
+	e.waitRearmed(1)
+	e.realReceiverCompletes()
+	if got := e.sh.rearmReasons(); len(got) != 1 || got[0] != flow.RearmPairingFailed {
+		t.Errorf("rearms = %v, want [pairing_failed]", got)
+	}
+}
+
+func TestRearm_CallerCancelDuringPairingDoesNotRearm(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	sctx, scancel := context.WithCancel(ctx)
+	defer scancel()
+	e := startRearmSend(t, sctx, 5, 0)
+	stranger := e.join()
+	defer stranger.Close()
+	validCrypto(e, stranger)
+	time.Sleep(300 * time.Millisecond) // sender is now establishing P2P
+	scancel()
+	select {
+	case err := <-e.sendErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context canceled", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("send did not stop")
+	}
+	if got := e.sh.rearmReasons(); len(got) != 0 {
+		t.Errorf("rearmed after caller cancel: %v", got)
+	}
+}
+
+// A stranger asking for a relay the server cannot provide must not cancel the
+// link: the sender re-arms and a real receiver still completes.
+func TestRearm_StrangerRelayRequestWithoutTURN(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	e := startRearmSend(t, ctx, 5, 0)
+	stranger := e.join()
+	defer stranger.Close()
+	validCrypto(e, stranger)
+	stranger.Send(ctx, signal.TypeRelayRetry, signal.RelayRetry{Consent: signal.RelayConsentPending})
+	e.waitRearmed(1)
+	e.realReceiverCompletes()
+	if got := e.sh.rearmReasons(); len(got) != 1 || got[0] != flow.RearmRelayUnavailable {
+		t.Errorf("rearms = %v, want [relay_unavailable]", got)
 	}
 }

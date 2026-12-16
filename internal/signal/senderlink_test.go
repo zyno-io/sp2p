@@ -865,3 +865,50 @@ func TestSenderLink_CancelSendsCloseOnCurrentClient(t *testing.T) {
 		t.Errorf("server saw %q", v)
 	}
 }
+
+func TestSenderLink_RearmUsesShortBackoffAndLateAnnounce(t *testing.T) {
+	old := rearmAnnounceAfter
+	rearmAnnounceAfter = 50 * time.Millisecond
+	t.Cleanup(func() { rearmAnnounceAfter = old })
+	srv := newScriptedServer(t, func(t *testing.T, n int, c *websocket.Conn) {
+		defer c.CloseNow()
+		if _, err := srvRead(t, c); err != nil {
+			return
+		}
+		switch n {
+		case 0:
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", false))
+			waitClosed(c)
+		case 1:
+			// A long server retry hint must not stall a re-arm.
+			srvWrite(t, c, TypeError, Error{Code: ErrCodeSessionBusy, Message: "busy", RetryAfterMs: 5000})
+		default:
+			time.Sleep(150 * time.Millisecond) // slow enough to cross the announce threshold
+			srvWrite(t, c, TypeWelcome, welcomeWith("tok", true))
+			waitClosed(c)
+		}
+	})
+	var states stateLog
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	link, _, err := OpenSenderLink(ctx, srv.URL, testHello(), states.add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	// An unstable link (just resumed) must not slow a deliberate re-arm.
+	link.mu.Lock()
+	link.stable = false
+	link.backoff = reconnectMax
+	link.mu.Unlock()
+	start := time.Now()
+	if err := link.Rearm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Rearm took %v", d)
+	}
+	if got := states.get(); len(got) != 2 || got[0] != "reconnecting" || got[1] != "reconnected" {
+		t.Errorf("states = %v, want reconnecting, reconnected", got)
+	}
+}

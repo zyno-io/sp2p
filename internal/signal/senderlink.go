@@ -29,6 +29,13 @@ var (
 	// watchdogTimeout is how long without a server ping before the
 	// connection is considered dead (the server pings every 30 s).
 	watchdogTimeout = 75 * time.Second
+	// rearmBackoffBase and rearmBackoffMax bound the short backoff used while
+	// re-arming (a receiver may be waiting for the link to come back).
+	rearmBackoffBase = 100 * time.Millisecond
+	rearmBackoffMax  = 500 * time.Millisecond
+	// rearmAnnounceAfter is how long a re-arm may take before the
+	// "reconnecting" state is reported.
+	rearmAnnounceAfter = 3 * time.Second
 	// reconnectBase and reconnectMax bound the full-jitter backoff.
 	reconnectBase = 500 * time.Millisecond
 	reconnectMax  = 30 * time.Second
@@ -256,7 +263,7 @@ func (l *SenderLink) Rearm(ctx context.Context) error {
 	// Closing the old client ends its read loop; the link only ever reads
 	// the current client, so nothing from it can reach the new one.
 	_ = l.Client().Close()
-	return l.reconnectWith(ctx, false)
+	return l.reconnectWith(ctx, true)
 }
 
 // Cancel best-effort tells the server the sender gave up, so receivers do not
@@ -307,30 +314,71 @@ func (l *SenderLink) setState(state string) {
 
 // reconnect resumes the session on a fresh socket, retrying with backoff.
 func (l *SenderLink) reconnect(ctx context.Context) error {
-	return l.reconnectWith(ctx, true)
+	return l.reconnectWith(ctx, false)
 }
 
-// reconnectWith is reconnect; announce controls whether the "reconnecting"
-// and "reconnected" states are reported (a deliberate re-arm is not an
-// outage).
-func (l *SenderLink) reconnectWith(ctx context.Context, announce bool) error {
-	if announce {
+// reconnectWith is reconnect. rearm marks a deliberate re-arm rather than an
+// outage: it starts immediately with a fresh, short backoff, and reports the
+// "reconnecting"/"reconnected" states only if the link is not back within
+// rearmAnnounceAfter.
+func (l *SenderLink) reconnectWith(ctx context.Context, rearm bool) error {
+	// finish ends the announce window; it reports "reconnected" only if
+	// "reconnecting" was reported.
+	finish := func(ok bool) {}
+	if rearm {
+		var annMu sync.Mutex
+		var announced, done bool
+		timer := time.AfterFunc(rearmAnnounceAfter, func() {
+			annMu.Lock()
+			defer annMu.Unlock()
+			if !done {
+				announced = true
+				l.setState("reconnecting")
+			}
+		})
+		finish = func(ok bool) {
+			timer.Stop()
+			annMu.Lock()
+			defer annMu.Unlock()
+			done = true
+			if ok && announced {
+				l.setState("reconnected")
+			}
+		}
+	} else {
 		l.setState("reconnecting")
+		finish = func(ok bool) {
+			if ok {
+				l.setState("reconnected")
+			}
+		}
 	}
+	defer finish(false)
 	l.mu.Lock()
-	// A connection that dropped quickly after its resume is not healthy:
-	// keep backing off instead of retrying immediately.
-	l.stable = l.stable || time.Since(l.resumedAt) >= stableAfter
-	stable := l.stable
-	if stable || l.backoff < reconnectBase {
-		l.backoff = reconnectBase // a healthy connection resets the backoff
+	var stable bool
+	var backoff time.Duration
+	if rearm {
+		stable, backoff = true, rearmBackoffBase
+		l.backoff = reconnectBase
+	} else {
+		// A connection that dropped quickly after its resume is not healthy:
+		// keep backing off instead of retrying immediately.
+		l.stable = l.stable || time.Since(l.resumedAt) >= stableAfter
+		stable = l.stable
+		if stable || l.backoff < reconnectBase {
+			l.backoff = reconnectBase // a healthy connection resets the backoff
+		}
+		backoff = l.backoff
 	}
-	backoff := l.backoff
 	l.mu.Unlock()
+	maxBackoff := reconnectMax
+	if rearm {
+		maxBackoff = rearmBackoffMax
+	}
 	var wait time.Duration // first attempt is immediate only after a stable connection
 	if !stable {
 		wait = time.Duration(rand.Int64N(int64(backoff) + 1))
-		backoff = min(backoff*2, reconnectMax)
+		backoff = min(backoff*2, maxBackoff)
 		l.mu.Lock()
 		l.backoff = backoff
 		l.mu.Unlock()
@@ -357,9 +405,7 @@ func (l *SenderLink) reconnectWith(ctx context.Context, announce bool) error {
 			l.mu.Lock()
 			l.stable = false
 			l.mu.Unlock()
-			if announce {
-				l.setState("reconnected")
-			}
+			finish(true)
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -371,10 +417,13 @@ func (l *SenderLink) reconnectWith(ctx context.Context, announce bool) error {
 			return se
 		}
 		wait = time.Duration(rand.Int64N(int64(backoff) + 1))
+		if rearm {
+			retryAfter = min(retryAfter, maxBackoff) // receivers rejoin for only a short while
+		}
 		if retryAfter > wait {
 			wait = retryAfter
 		}
-		backoff = min(backoff*2, reconnectMax)
+		backoff = min(backoff*2, maxBackoff)
 		l.mu.Lock()
 		l.backoff = backoff
 		l.mu.Unlock()
