@@ -240,6 +240,16 @@ var windowsReserved = map[string]bool{"CON": true, "PRN": true, "AUX": true, "NU
 
 // validateWindowsSegment rejects path segments that cannot be created on
 // Windows, so one archive extracts the same everywhere.
+// isWindowsDeviceDigit reports whether s is a COM/LPT device number Windows
+// reserves: 1-9 or a superscript 1, 2 or 3.
+func isWindowsDeviceDigit(s string) bool {
+	switch s {
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3":
+		return true
+	}
+	return false
+}
+
 func validateWindowsSegment(seg string) error {
 	for _, r := range seg {
 		if r < 0x20 || strings.ContainsRune(`<>:"|?*`, r) {
@@ -254,7 +264,13 @@ func validateWindowsSegment(seg string) error {
 	if windowsReserved[stem] {
 		return fmt.Errorf("segment %q is a reserved Windows device name", seg)
 	}
-	if len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && stem[3] >= '1' && stem[3] <= '9' {
+	if stem == "CONIN$" || stem == "CONOUT$" {
+		return fmt.Errorf("segment %q is a reserved Windows device name", seg)
+	}
+	if n, ok := strings.CutPrefix(stem, "COM"); ok && isWindowsDeviceDigit(n) {
+		return fmt.Errorf("segment %q is a reserved Windows device name", seg)
+	}
+	if n, ok := strings.CutPrefix(stem, "LPT"); ok && isWindowsDeviceDigit(n) {
 		return fmt.Errorf("segment %q is a reserved Windows device name", seg)
 	}
 	return nil

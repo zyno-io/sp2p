@@ -638,11 +638,24 @@ var errDeclinedPipe = errors.New("receiver declined the transfer")
 // nothing has been created on disk.
 func rejectMetadata(ctx context.Context, aerr error, pr *io.PipeReader, frw transfer.FrameReadWriter, outputDone chan<- error, errCh <-chan recvResult) error {
 	ctxDone := ctx.Err() != nil
+	_, isSession := frw.(*transfer.Session)
+	if isSession && !ctxDone {
+		// Session serializes writes. Send the decline before unblocking the
+		// receiver goroutine, so its own finalize or write error cannot reach
+		// the sender first.
+		transfer.WriteError(frw, errDeclinedPipe.Error())
+	}
 	pr.CloseWithError(errDeclinedPipe)
 	outputDone <- errDeclinedPipe // satisfies Finalize if the transfer has no data
-	if _, isSession := frw.(*transfer.Session); isSession && !ctxDone {
-		// Session serializes writes, so tell the sender right away.
-		transfer.WriteError(frw, errDeclinedPipe.Error())
+	if isSession && !ctxDone {
+		// Give the sender a moment to read the decline and close; closing the
+		// transport now could surface a broken pipe on its side instead.
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
 	} else {
 		// Plain encrypted stream: let the receiver goroutine finish (it may be
 		// mid-write) before using the frame writer.

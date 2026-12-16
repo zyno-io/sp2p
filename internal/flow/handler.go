@@ -71,7 +71,7 @@ type RelayPromptHandler interface {
 // sender's metadata (for example, after showing the user a preview). It is
 // called once, after the metadata arrives and before any output file,
 // directory, temp file, or writer byte is created or consumed. Returning an
-// error aborts the receive: the sender sees a cancellation, nothing is left
+// error aborts the receive: the sender is told the receiver declined, nothing is left
 // on disk, and Receive returns an error matching ErrMetadataRejected and the
 // approver's error. It must return when ctx is canceled. Handlers that do not
 // implement it accept every transfer.
