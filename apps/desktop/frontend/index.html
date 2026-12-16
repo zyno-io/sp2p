@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>SP2P</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body class="desktop">
+  <main class="app">
+    <div class="panels">
+      <section class="panel" aria-labelledby="send-title">
+        <h1 class="panel-title" id="send-title">Send</h1>
+        <div class="drop-zone" id="send-drop" data-file-drop-target>
+          <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M24 6v24m0 0l-9-9m9 9l9-9"/><path d="M8 30v8a4 4 0 004 4h24a4 4 0 004-4v-8"/></svg>
+          <p class="drop-title">Drop files or folders</p>
+          <p class="drop-hint">End-to-end encrypted, even if relayed.</p>
+          <div class="drop-actions">
+            <button class="btn" type="button" id="choose-files">Choose files…</button>
+            <button class="btn" type="button" id="choose-folder">Choose folder…</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="receive-title">
+        <h1 class="panel-title" id="receive-title">Receive</h1>
+        <form class="receive-box" id="receive-form" autocomplete="off">
+          <label class="receive-label" for="receive-input">Paste a link or code</label>
+          <input class="receive-input" id="receive-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://sp2p.io/r#… or a code">
+          <div class="receive-actions">
+            <button class="btn btn-primary" type="submit" id="open-btn">Open</button>
+            <button class="btn" type="button" id="paste-btn">Paste</button>
+          </div>
+          <p class="error-message hidden" id="receive-error" role="alert"></p>
+        </form>
+      </section>
+    </div>
+
+    <p class="notice legacy-warning hidden" id="notice" role="status"></p>
+
+    <div id="empty" class="empty hidden">No transfers yet.</div>
+    <div id="cards" class="cards"></div>
+  </main>
+  <footer class="app-footer" id="footer-info"></footer>
+</body>
+</html>
