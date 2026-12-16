@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -187,11 +188,24 @@ func Run(ctx context.Context, o Options) Report {
 		res.Ms = time.Since(start).Milliseconds()
 		if err != nil {
 			res.OK = false
-			res.Error = err.Error()
+			res.Error = redact(err.Error())
+			if res.ErrorCode == "" {
+				res.ErrorCode = errorCodeOf(err)
+			}
 		} else {
 			res.OK = true
 		}
 		rep.Cases = append(rep.Cases, res)
 	}
 	return rep
+}
+
+var codeInErrRE = regexp.MustCompile(`code="([a-z_]+)"`)
+
+// errorCodeOf pulls the core error code out of a case error message.
+func errorCodeOf(err error) string {
+	if m := codeInErrRE.FindStringSubmatch(err.Error()); m != nil {
+		return m[1]
+	}
+	return ""
 }

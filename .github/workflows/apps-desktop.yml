@@ -262,8 +262,8 @@ jobs:
             echo "--- $f"
             cat "$f"
           done
-          echo "--- server log (tail)"
-          tail -n 50 "$RUNNER_TEMP/server.log" || true
+          echo "--- server log (tail; the server never sees the fragment, so no seeds)"
+          tail -n 60 "$RUNNER_TEMP/server.log" || true
       - name: Stop sp2p-server
         if: always()
         run: |
@@ -499,11 +499,12 @@ jobs:
       - name: Reports on failure (session IDs and statuses only)
         if: failure()
         run: |
-          foreach ($f in @('selftest-windows.json', 'launch\launch.jsonl', 'selftest.err')) {
+          # The server never sees the fragment, so its logs hold no seeds.
+          foreach ($f in @('selftest-windows.json', 'launch\launch.jsonl', 'selftest.err', 'server.log', 'server.err')) {
             $path = Join-Path $env:RUNNER_TEMP $f
             if (Test-Path $path) {
-              Write-Host "--- $path"
-              Get-Content $path
+              Write-Host "--- $path (tail)"
+              Get-Content $path -Tail 60
             }
           }
       - name: Stop sp2p-server
