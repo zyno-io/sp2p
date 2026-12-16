@@ -200,8 +200,8 @@ jobs:
           fi
 
           mkdir -p "$RUNNER_TEMP/handlers/dir"
-          echo hello > "$RUNNER_TEMP/handlers/file.txt"
-          openers="$("$RUNNER_TEMP/mac-helper" file-handlers "$RUNNER_TEMP/handlers/file.txt" "$RUNNER_TEMP/handlers/dir")"
+          echo hello > "$RUNNER_TEMP/handlers/file.sp2ptest"
+          openers="$("$RUNNER_TEMP/mac-helper" file-handlers "$RUNNER_TEMP/handlers/file.sp2ptest" "$RUNNER_TEMP/handlers/dir")"
           echo "$openers"
           for kind in file dir; do
             if ! grep -Fxq "$kind: $INSTALLED" <<<"$openers"; then
