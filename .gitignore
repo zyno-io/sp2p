@@ -1,6 +1,6 @@
 # Binaries
 bin/
-build/
+/build/
 /sp2p
 /sp2p-server
 *.exe
@@ -15,6 +15,14 @@ web/dist/
 web/.pw-state.json
 web/test-results/
 /test-results/
+
+# Desktop app
+apps/desktop/frontend/node_modules/
+apps/desktop/frontend/dist/
+apps/desktop/frontend/dist-fake/
+apps/desktop/frontend/test-results/
+apps/desktop/native-screenshots/
+apps/desktop/*.syso
 
 # OS
 .DS_Store
