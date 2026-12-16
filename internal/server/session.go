@@ -70,6 +70,7 @@ type Session struct {
 	ID               string
 	IP               string // client IP for rate limiting
 	SenderClientType string // "cli", "browser", or ""
+	SenderClientApp  string // "desktop", "ios", "android", or "" (normalized)
 	SenderVersion    int    // protocol version from hello
 	CreatedAt        time.Time
 	LastSeen         time.Time // guarded by SessionManager.mu
@@ -77,6 +78,7 @@ type Session struct {
 	receiver         atomic.Pointer[websocket.Conn]
 	joinedAt         atomic.Int64           // unix nanos when receiver joined (0 = not yet joined)
 	fileInfo         atomic.Pointer[string] // encrypted file metadata (set by sender, read via HTTP)
+	receiverApp      atomic.Pointer[string] // receiver's native app id, "" if none
 	turnOnce         sync.Once
 	turnServers      []signal.ICEServer
 
@@ -126,6 +128,20 @@ func (s *Session) JoinedAt() time.Time {
 		return time.Unix(0, ns)
 	}
 	return time.Time{}
+}
+
+// ReceiverClientApp returns the joined receiver's native app id ("" for CLI
+// and browser receivers).
+func (s *Session) ReceiverClientApp() string {
+	if p := s.receiverApp.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+// SetReceiverClientApp records the receiver's (already normalized) app id.
+func (s *Session) SetReceiverClientApp(app string) {
+	s.receiverApp.Store(&app)
 }
 
 // FileInfoData returns the encrypted file metadata (safe for concurrent access).
@@ -236,6 +252,7 @@ func (sm *SessionManager) Create(sender *websocket.Conn, ip string, hello ...sig
 	s.setSender(sender)
 	if len(hello) != 0 {
 		s.SenderClientType = hello[0].ClientType
+		s.SenderClientApp = signal.NormalizeClientApp(hello[0].ClientApp)
 		s.SenderVersion = hello[0].Version
 		if hello[0].Resume {
 			s.Resumable = true
@@ -460,6 +477,7 @@ func (sm *SessionManager) Resume(id string, nonce [8]byte, exp time.Time, conn *
 			ID:               id,
 			IP:               ip,
 			SenderClientType: info.ClientType,
+			SenderClientApp:  signal.NormalizeClientApp(info.ClientApp),
 			SenderVersion:    info.Version,
 			CreatedAt:        now,
 			LastSeen:         now,
@@ -501,6 +519,7 @@ func (sm *SessionManager) Resume(id string, nonce [8]byte, exp time.Time, conn *
 	s.resumePending = true
 	s.LastSeen = now
 	s.SenderClientType = info.ClientType
+	s.SenderClientApp = signal.NormalizeClientApp(info.ClientApp)
 	s.SenderVersion = info.Version
 	return s, old, nil
 }

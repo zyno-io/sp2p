@@ -50,6 +50,23 @@ const (
 	ClientTypeBrowser = "browser"
 )
 
+// Native host app identifiers for Hello/Join/Resume.ClientApp.
+const (
+	ClientAppDesktop = "desktop"
+	ClientAppIOS     = "ios"
+	ClientAppAndroid = "android"
+)
+
+// NormalizeClientApp returns app if it is a known native app identifier and
+// "" otherwise.
+func NormalizeClientApp(app string) string {
+	switch app {
+	case ClientAppDesktop, ClientAppIOS, ClientAppAndroid:
+		return app
+	}
+	return ""
+}
+
 // Hello is sent by the sender to register a new session.
 type Hello struct {
 	Version    int    `json:"version"`
@@ -59,8 +76,9 @@ type Hello struct {
 	// Resume asks the server to issue a resume token for this session.
 	// Additive: old servers ignore it and old clients never send it.
 	Resume bool `json:"resume,omitempty"`
-	// ClientApp identifies the host app (e.g. desktop, ios, ios-clip,
-	// android). Informational only and never trusted. Additive.
+	// ClientApp identifies a native host app (desktop, ios, or android);
+	// empty for the CLI and browser. Informational only and never trusted:
+	// servers accept only the known values. Additive.
 	ClientApp string `json:"clientApp,omitempty"`
 }
 
@@ -141,7 +159,7 @@ type Join struct {
 	ClientType string `json:"clientType,omitempty"`
 	ClientOS   string `json:"clientOS,omitempty"`
 	ClientArch string `json:"clientArch,omitempty"`
-	// ClientApp identifies the host app; informational only. Additive.
+	// ClientApp identifies a native host app; see Hello.ClientApp. Additive.
 	ClientApp string `json:"clientApp,omitempty"`
 }
 

@@ -170,6 +170,7 @@ func (h *SignalHandler) handleSender(ctx context.Context, conn *websocket.Conn, 
 		return
 	}
 
+	hello.ClientApp = signal.NormalizeClientApp(hello.ClientApp)
 	effective := hello
 	if h.resume == nil {
 		effective.Resume = false
@@ -194,7 +195,7 @@ func (h *SignalHandler) handleSender(ctx context.Context, conn *websocket.Conn, 
 		SessionID:     session.ID,
 		ICEServers:    h.stunServers,
 		TURNAvailable: h.hasTURN(),
-		ServerVersion: h.versionForPlatform(hello.ClientOS, hello.ClientArch),
+		ServerVersion: h.versionForPlatform(hello.ClientOS, hello.ClientArch, session.SenderClientApp),
 		BaseURL:       h.baseURL,
 		Features:      h.features(),
 	}
@@ -269,7 +270,7 @@ func (h *SignalHandler) handleResume(ctx context.Context, conn *websocket.Conn, 
 		SessionID:     session.ID,
 		ICEServers:    h.stunServers,
 		TURNAvailable: h.hasTURN(),
-		ServerVersion: h.versionForPlatform(rs.ClientOS, rs.ClientArch),
+		ServerVersion: h.versionForPlatform(rs.ClientOS, rs.ClientArch, session.SenderClientApp),
 		BaseURL:       h.baseURL,
 		Features:      h.features(),
 		ResumeToken:   h.resume.mint(session.ID, nonce, exp),
@@ -293,6 +294,7 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 		return
 	}
 
+	join.ClientApp = signal.NormalizeClientApp(join.ClientApp)
 	session, err := h.sessions.Join(join.SessionID, conn, join.Version)
 	if err != nil {
 		if errors.Is(err, ErrPeerVersion) {
@@ -320,7 +322,8 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 		return
 	}
 	bindSession(session.ID)
-	slog.Info("peer connected", "session", session.ID, "role", "receiver", "clientType", join.ClientType)
+	session.SetReceiverClientApp(join.ClientApp)
+	slog.Info("peer connected", "session", session.ID, "role", "receiver", "clientType", join.ClientType, "clientApp", join.ClientApp)
 
 	// Send welcome with STUN servers, TURN availability, and sender's client type.
 	sendMessage(ctx, conn, signal.TypeWelcome, signal.Welcome{
@@ -328,7 +331,7 @@ func (h *SignalHandler) handleReceiver(ctx context.Context, conn *websocket.Conn
 		ICEServers:     h.stunServers,
 		TURNAvailable:  h.hasTURN(),
 		PeerClientType: session.SenderClientType,
-		ServerVersion:  h.versionForPlatform(join.ClientOS, join.ClientArch),
+		ServerVersion:  h.versionForPlatform(join.ClientOS, join.ClientArch, join.ClientApp),
 		BaseURL:        h.baseURL,
 		PeerResumable:  session.Resumable,
 	})
@@ -510,9 +513,14 @@ func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *w
 	}
 }
 
-// versionForPlatform returns the latest release version for the client's platform,
+// versionForPlatform returns the latest release version for the client's platform
+// (empty for native apps, which never get an update prompt),
 // falling back to the server's own version if the resolver is unavailable or has no data.
-func (h *SignalHandler) versionForPlatform(clientOS, clientArch string) string {
+func (h *SignalHandler) versionForPlatform(clientOS, clientArch, clientApp string) string {
+	if clientApp != "" {
+		// Native apps update through their stores or their own channel.
+		return ""
+	}
 	if h.releases != nil && clientOS != "" {
 		if v := h.releases.LatestVersionForPlatform(clientOS, clientArch); v != "" {
 			return v
