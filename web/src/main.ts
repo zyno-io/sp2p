@@ -72,6 +72,9 @@ const REJOIN_POLL_MS = 2_000;
 
 // This side's user said no to the relay: retrying would only ask again.
 class RelayDeclinedLocallyError extends Error {}
+// The peer never answered the relay prompt. A receiver does not rejoin on
+// this: the sender would ask its user the same question again.
+class RelayDecisionTimeoutError extends Error {}
 
 // The peer refused the relay (relay-denied). reason: "declined" | "unavailable".
 class PeerRelayDeclinedError extends Error {
@@ -351,7 +354,7 @@ async function establishP2PWithRetry(
       peerFail();
     }
     if (decision === "timeout") {
-      throw new Error(relayTimeoutMessage(peerRole));
+      throw new RelayDecisionTimeoutError(relayTimeoutMessage(peerRole));
     }
 
     // Step 6: brief abortable pause, then retry over the relay. A failure
@@ -1133,7 +1136,8 @@ async function initReceive(): Promise<void> {
     // a closed channel, indistinguishable from a dropped peer.
     const retryable = (err: Error): boolean => {
       if (!peerRearms || retries >= MAX_RECEIVER_RETRIES || stage === "confirm") return false;
-      if (err instanceof RelayDeclinedLocallyError || err instanceof PeerRelayDeclinedError) return false;
+      if (err instanceof RelayDeclinedLocallyError || err instanceof PeerRelayDeclinedError ||
+        err instanceof RelayDecisionTimeoutError) return false;
       if (err instanceof SignalError) return false;
       if (stage === "keys") {
         return /^(Peer disconnected|Signaling server disconnected|Connection closed|Timeout waiting for crypto)/.test(err.message);
