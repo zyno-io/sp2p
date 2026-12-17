@@ -342,6 +342,7 @@ function renderProgress(
   const head = header(kicker, t.name, meta);
   const badge = methodLabel(t.method);
   if (badge) head.appendChild(el("span", "method-badge", badge));
+  if (t.relayed) head.appendChild(el("span", "method-badge method-badge-relayed", "Relayed"));
   c.appendChild(head);
 
   const total = t.total > 0 ? t.total : t.size;

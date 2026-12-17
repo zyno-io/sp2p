@@ -91,7 +91,7 @@ func TestCallbackBeforeStartReturns(t *testing.T) {
 	}
 }
 
-func TestCancelBeforeHandleIsApplied(t *testing.T) {
+func TestCancelWaitsForTheHandleAndAppliesIt(t *testing.T) {
 	h := newHarness(t)
 	release := make(chan struct{})
 	h.core.onSend = func(p sendParams, ls appcore.Listener) (handle, error) {
@@ -105,10 +105,11 @@ func TestCancelBeforeHandleIsApplied(t *testing.T) {
 	}()
 	h.eventually("send entry", func() bool { return len(h.s.snapshot().Transfers) == 1 })
 	id := h.s.snapshot().Transfers[0].ID
-	h.s.Cancel(id)
+	go h.s.Cancel(id)
+	time.Sleep(20 * time.Millisecond)
 	close(release)
 	<-done
-	h.eventually("stored cancel applied", func() bool {
+	h.eventually("cancel applied", func() bool {
 		fh := h.core.lastHandle()
 		return fh != nil && fh.cancelled.Load()
 	})
@@ -445,17 +446,25 @@ func TestStatusFollowsEventsNotPhases(t *testing.T) {
 	if tr.Status != StatusConnecting || tr.Phase != "awaiting_approval" {
 		t.Fatalf("phases changed the status: %+v", tr)
 	}
-	fh.ls.OnConnection("Direct TCP", "trying", "")
+	fh.ls.OnConnection("tcp", "trying", false, "")
 	if tr, _ = h.transfer(tid); tr.Method != "" {
 		t.Fatalf("method set before connected: %q", tr.Method)
 	}
-	fh.ls.OnConnection("WebRTC", "connected", "")
-	if tr, _ = h.transfer(tid); tr.Method != "webrtc" {
-		t.Fatalf("method = %q", tr.Method)
+	fh.ls.OnConnection("webrtc", "connected", true, "WebRTC")
+	if tr, _ = h.transfer(tid); tr.Method != "webrtc" || !tr.Relayed {
+		t.Fatalf("method = %q relayed = %v", tr.Method, tr.Relayed)
 	}
-	fh.ls.OnConnection("Direct TCP", "connected", "")
+	fh.ls.OnConnection("tcp", "connected", false, "Direct TCP")
+	if tr, _ = h.transfer(tid); tr.Method != "tcp" || tr.Relayed {
+		t.Fatalf("method = %q relayed = %v", tr.Method, tr.Relayed)
+	}
+	fh.ls.OnConnection("udp", "connected", true, "")
 	if tr, _ = h.transfer(tid); tr.Method != "tcp" {
-		t.Fatalf("method = %q", tr.Method)
+		t.Fatalf("unknown method token accepted: %q", tr.Method)
+	}
+	fh.ls.OnUpdateAvailable("9.9.9")
+	if got := h.s.snapshot().UpdateAvailable; got != "9.9.9" {
+		t.Fatalf("snapshot update = %q", got)
 	}
 	fh.ls.OnProgress(1, 10)
 	if tr, _ = h.transfer(tid); tr.Status != StatusTransferring {
@@ -569,5 +578,23 @@ func TestErrorCopyCoversEveryCoreCode(t *testing.T) {
 	}
 	if got := copyFor("something_new", ""); got != "Something went wrong." {
 		t.Errorf("unknown code copy = %q", got)
+	}
+}
+
+func TestDeclineCancelsTheInFlightPreview(t *testing.T) {
+	h := newHarness(t)
+	started := make(chan struct{})
+	h.core.fetch = func(string) (*appcore.Preview, error) { return nil, nil } // replaced by fetchC
+	h.core.fetchC = func(_ string, cancelled <-chan struct{}) (*appcore.Preview, error) {
+		close(started)
+		<-cancelled
+		return nil, coded(appcore.CodeCancelled)
+	}
+	res := h.s.OpenLink("https://sp2p.io/r#"+testCode, SrcPaste)
+	<-started
+	h.s.DeclineLink(res.LinkID)
+	h.eventually("fetch cancelled", func() bool { return h.core.cancelN.Load() == 1 })
+	if len(h.s.snapshot().Links) != 0 {
+		t.Fatal("declined link still listed")
 	}
 }

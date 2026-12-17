@@ -208,6 +208,8 @@ body.desktop input, body.desktop code, body.desktop .dest-path {
   color: var(--ink-2);
 }
 
+.method-badge-relayed { top: 1.8rem; border-color: var(--warn, var(--line)); }
+
 .card-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 
 .card .legacy-warning, .card .error-message { font-size: 0.88rem; }

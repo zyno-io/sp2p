@@ -55,6 +55,7 @@ function transfer(over: Partial<TransferState>): TransferState {
     shareUrl: "",
     verifyCode: "",
     method: "",
+    relayed: false,
     peerType: "",
     name: "",
     size: 0,
@@ -93,7 +94,7 @@ const recvBase = {
   fileCount: 48,
 };
 
-const states: Record<string, Snapshot> = {
+const states: Record<string, Omit<Snapshot, "updateAvailable">> = {
   "01-idle": { rev: 1, links: [], transfers: [] },
   "02-send-waiting": {
     rev: 5,
@@ -215,6 +216,22 @@ const states: Record<string, Snapshot> = {
       }),
     ],
   },
+  "16-receive-transferring-relayed": {
+    rev: 12,
+    links: [],
+    transfers: [
+      transfer({
+        ...recvBase,
+        status: "transferring",
+        peerType: "app",
+        verifyCode: "5be20d94",
+        method: "webrtc",
+        relayed: true,
+        done: 212 * MIB,
+        total: 1536 * MIB,
+      }),
+    ],
+  },
   "13-receive-done": {
     rev: 11,
     links: [],
@@ -265,7 +282,7 @@ export function createFakeApi(params: URLSearchParams): Api {
   const none: OpenResult = { linkId: "", errorCode: "", errorMessage: "" };
   return {
     appInfo: () => Promise.resolve({ ...info, platform }),
-    snapshot: () => Promise.resolve(states[state] ?? states["01-idle"]),
+    snapshot: () => Promise.resolve({ updateAvailable: "", ...(states[state] ?? states["01-idle"]) }),
     onState: () => () => {},
     openLink: () => Promise.resolve(none),
     retryPreview: noop,
