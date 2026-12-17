@@ -193,7 +193,7 @@ sp2p receive -format json -event-output stderr -stdout abc123-xYz456 > received.
 
 `receive` and `recv` are both accepted.
 
-`receive`, `rsync recv`, and `tunnel connect` accept a bare code or a full link (`https://HOST/r#CODE`, `sp2p://HOST/r#CODE`, or `sp2p://HOST/r?c=CODE`; quote it so the shell keeps the `#`). A link names its server for that run. If `-server`, `SP2P_SERVER`, or the config file names a different server, the command fails and names both hosts; only the built-in default server yields to the link.
+`receive`, `rsync recv`, and `tunnel connect` accept a bare code or a full link (`https://HOST/r#CODE`, `sp2p://HOST/r#CODE`, or `sp2p://HOST/r?c=CODE`; quote it so the shell keeps the `#`). A link names its server for that run. If `-server`, `SP2P_SERVER`, or the config file names a different server, the command fails and names both hosts; only the built-in default server yields to the link. An `sp2p://` link to a loopback host (`localhost`, `127.0.0.1`, `::1`) uses plain http; any other `sp2p://` host uses https.
 
 | Flag | Default | Description |
 |------|---------|-------------|
