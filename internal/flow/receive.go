@@ -326,6 +326,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	if estResult.TCPResult != nil && estResult.TCPResult.Cleanup != nil {
 		defer estResult.TCPResult.Cleanup()
 	}
+	reportSelected(h, estResult)
 	h.OnPhaseChanged(PhaseP2PConnected)
 
 	// Key confirmation.

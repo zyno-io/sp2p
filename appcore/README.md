@@ -13,7 +13,7 @@ import only this package.
 | `NewOptions()` | `ServerURL`, `ClientApp` (`desktop`/`ios`/`android`), `ClientVersion`, `CacheDir`, `AllowRelay`, `Parallel`; `SetTransport("auto"\|"tcp"\|"webrtc")` forces a connection lane (tests and diagnostics; invalid value is `invalid_request`) |
 | `ParseLink(input, defaultServer)` | https, `sp2p://` and bare `id-seed` links |
 | `FetchPreview(opts, link)` | Name, size, folder flag, file count (20 s timeout) |
-| `NewPreviewFetch(opts, link)` | Cancellable fetch: `Run()` blocks (call it off the UI thread) and returns the `*Preview`; `Cancel()` from any thread makes `Run` fail with `cancelled`. `FetchPreview` is `NewPreviewFetch(...).Run()` |
+| `NewPreviewFetch(opts, link)` | Cancellable fetch: `Run()` (once; a second call is `invalid_request`) blocks (call it off the UI thread) and returns the `*Preview`; `Cancel()` from any thread makes `Run` fail with `cancelled`. `FetchPreview` is `NewPreviewFetch(...).Run()` |
 | `NewSendRequest()` / `StartSend` | `AddPath`, `AddEntry(name, size, modUnix, Opener)`, `SetName`. `StartSend` returns immediately; walking paths and opening entries happen on the transfer, so `Cancel` stops them and prepare errors arrive through `OnError`/`Await` (only an invalid server URL or an empty/mixed request fail synchronously) |
 | `NewReceiveRequest()` / `StartReceive` | `OutputDir`, `MaxBytes` (required for streaming senders), `SetApprovedPreview`, or `SetOutputFD` for a single file (the core owns and closes the fd; the request forgets it) |
 | `Transfer` | `Cancel`, `AnswerRelay`, `Approve`, `Await` (Java: `wait` is taken), `Done` |
@@ -75,14 +75,20 @@ transfer is auto-approved. Drive the UI from the events (`OnApprovalNeeded`,
 `OnConnection(method, state, relayed, detail)`: `method` is a stable token,
 `tcp` or `webrtc` (never parse `detail`, which is a display string such as
 `Direct TCP` or an error text and may change). `state` is `trying`,
-`connected`, `failed` or `skipped`. `relayed` is true only on a `connected`
-event whose route goes through a TURN relay. The last `connected` event is the
-method in use (a TCP connection can win after WebRTC connected).
+`connected`, `failed`, `skipped` or `selected`. `connected` is per-method
+progress: a method that loses the race can still report `connected` after the
+winner is chosen. `selected` is sent once per transfer and is the authoritative
+route in use; drive "which method / relayed?" from it. `relayed` is true only on
+`connected` and `selected` events whose route goes through a TURN relay.
 
 Relay detection: for WebRTC it is read once from the selected ICE candidate
 pair when the data channel opens (relayed if either candidate is of type
 `relay`). It is not re-read if ICE later switches pairs, and TCP is never
 relayed, so a path that changes route after connecting is not reflected.
+
+An `sp2p://` link maps to https, except a loopback host (`localhost`,
+`127.0.0.1`, `::1`), which maps to http. `Link.AppURL` in `internal/link`
+returns false for a link that scheme mapping cannot represent.
 
 `OnUpdateAvailable(latestVersion)` fires when the server reports a newer
 version than `Options.ClientVersion` (never with an empty `ClientVersion`).

@@ -81,3 +81,10 @@ func (p *pairingHandler) flush() {
 func (p *pairingHandler) PromptRelayAnswer(ctx context.Context) conn.RelayAnswer {
 	return buildRelayPrompt(p.Handler)(ctx)
 }
+
+// OnConnectionSelected forwards the authoritative route to the wrapped handler.
+func (p *pairingHandler) OnConnectionSelected(method string, relayed bool) {
+	if sh, ok := p.Handler.(ConnectionSelectedHandler); ok {
+		sh.OnConnectionSelected(method, relayed)
+	}
+}

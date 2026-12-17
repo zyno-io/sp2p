@@ -326,6 +326,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 			// AttemptContext goroutine exits right after this attempt instead of
 			// lingering for the rest of the transfer.
 			relayWatch.Close()
+			reportSelected(ah, aest)
 			ah.OnPhaseChanged(PhaseP2PConnected)
 
 			// If a large file ended up on WebRTC despite the TCP preference window,

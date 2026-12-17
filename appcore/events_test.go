@@ -3,16 +3,20 @@
 package appcore
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/zyno-io/sp2p/internal/conn"
+	"github.com/zyno-io/sp2p/internal/transfer"
 )
 
 func TestOnConnectionTokensAndRelayFlag(t *testing.T) {
@@ -151,7 +155,7 @@ func TestStartSendReturnsImmediatelyAndCancelsPrepare(t *testing.T) {
 	if time.Since(begin) > 5*time.Second {
 		t.Fatal("slow")
 	}
-	if rec.count("link") != 0 || rec.count("error") != 1 {
+	if rec.count("link") != 0 || rec.count("phase") != 0 || rec.count("error") != 1 {
 		t.Errorf("events: %v", rec.names())
 	}
 	noOverlap(t, rec)
@@ -188,5 +192,112 @@ func TestPrepareErrorsArriveAsynchronously(t *testing.T) {
 	}
 	if rec.lastCode != CodeInvalidRequest {
 		t.Errorf("OnError code = %q", rec.lastCode)
+	}
+}
+
+func TestPreviewFetchRunTwice(t *testing.T) {
+	s := startServer(t)
+	l, err := ParseLink("abcdefgh-"+strings.Repeat("A", 21), s.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := NewPreviewFetch(s.options(), l)
+	f.Run() // outcome irrelevant: no sender
+	if _, err := f.Run(); ErrorCode(err) != CodeInvalidRequest {
+		t.Fatalf("second Run err = %v (%q)", err, ErrorCode(err))
+	}
+}
+
+func TestOnConnectionSelected(t *testing.T) {
+	rec := newRecorder(t)
+	tr, _ := newTransfer(rec)
+	h := &handler{t: tr}
+	h.OnConnectionSelected("webrtc", true)
+	tr.finish(nil, "")
+	waitDelivered(t, tr)
+	if rec.events[0] != "connection webrtc selected relayed=true " {
+		t.Fatalf("events = %q", rec.events)
+	}
+}
+
+type closeTracker struct{ closed atomic.Bool }
+
+func (c *closeTracker) Read([]byte) (int, error) { return 0, io.EOF }
+
+func TestCancelDuringBlockedPrepare(t *testing.T) {
+	s := startServer(t)
+	release := make(chan struct{})
+	reached := make(chan struct{}, 1)
+	tracker := &closeTracker{}
+	old := prepareFn
+	prepareFn = func(r *SendRequest, ctx context.Context) (*transfer.Metadata, io.Reader, func(), error) {
+		reached <- struct{}{}
+		<-release // a blocking filesystem call that ignores ctx
+		return &transfer.Metadata{Name: "x", Size: 0}, tracker, func() { tracker.closed.Store(true) }, nil
+	}
+	t.Cleanup(func() { prepareFn = old })
+	req := NewSendRequest()
+	req.AddPath("/anything")
+	rec := newRecorder(t)
+	tr, err := StartSend(s.options(), req, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, reached, "prepare")
+	begin := time.Now()
+	tr.Cancel()
+	if err := waitTransfer(t, tr); ErrorCode(err) != CodeCancelled {
+		t.Fatalf("err = %v", err)
+	}
+	if time.Since(begin) > 3*time.Second {
+		t.Fatal("Cancel was not prompt while prepare was blocked")
+	}
+	if tracker.closed.Load() {
+		t.Fatal("cleaned up before release")
+	}
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for !tracker.closed.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !tracker.closed.Load() {
+		t.Fatal("the late prepare result was not cleaned up")
+	}
+}
+
+func TestOpenEntryAlreadyCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var called atomic.Bool
+	_, err := openEntry(ctx, "x", openerFunc(func() (int64, error) { called.Store(true); return -1, errors.New("no") }))
+	if !errors.Is(err, context.Canceled) || called.Load() {
+		t.Fatalf("err = %v called = %v", err, called.Load())
+	}
+}
+
+type openerFunc func() (int64, error)
+
+func (f openerFunc) Open() (int64, error) { return f() }
+
+func TestRealTransferReportsSelectedRoute(t *testing.T) {
+	s := startServer(t)
+	src, out := t.TempDir(), t.TempDir()
+	randomFile(t, src, "s.bin", 1000)
+	req := NewSendRequest()
+	req.AddPath(filepath.Join(src, "s.bin"))
+	sender, srec, l := startSend(t, s, req)
+	recv, rrec := receive(t, s, l, outDirReq(out))
+	waitTransfer(t, recv)
+	waitTransfer(t, sender)
+	for name, rec := range map[string]*recorder{"sender": srec, "receiver": rrec} {
+		n := 0
+		for _, e := range rec.events {
+			if strings.HasPrefix(e, "connection tcp selected relayed=false") {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s: %d selected events, want 1 (%v)", name, n, rec.events)
+		}
 	}
 }
