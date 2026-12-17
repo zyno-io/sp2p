@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/zyno-io/sp2p/internal/signal"
@@ -78,6 +79,9 @@ type EstablishResult struct {
 	Conn      P2PConn
 	Method    string     // "TCP" or "WebRTC"
 	TCPResult *TCPResult // Non-nil only when Method == "TCP"
+	// Relayed is true when Method is "WebRTC" and the selected ICE pair runs
+	// through a TURN relay.
+	Relayed bool
 }
 
 // Establish races multiple connection methods and returns the first to succeed.
@@ -151,6 +155,20 @@ func establish(ctx context.Context, cfg ConnectConfig) (*EstablishResult, error)
 		}
 		// Use the wrapped callback for TCP.
 		cfg.OnStatus = onStatus
+	}
+
+	// Remember whether the WebRTC candidate that connected is relayed, so the
+	// winning result can report it (a losing WebRTC may report "connected"
+	// after TCP won, so status events alone do not say which route was used).
+	var webrtcRelayed atomic.Bool
+	statusInner := onStatus
+	onStatus = func(s MethodStatus) {
+		if s.Method == "WebRTC" && s.State == "connected" {
+			webrtcRelayed.Store(s.Relayed)
+		}
+		if statusInner != nil {
+			statusInner(s)
+		}
 	}
 
 	// Method 1: WebRTC.
@@ -227,6 +245,7 @@ func establish(ctx context.Context, cfg ConnectConfig) (*EstablishResult, error)
 		return &EstablishResult{
 			Conn:      r.conn,
 			Method:    r.method,
+			Relayed:   r.method == "WebRTC" && webrtcRelayed.Load(),
 			TCPResult: r.tcpResult,
 		}
 	}

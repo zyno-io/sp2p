@@ -16,6 +16,7 @@ package appcore
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/zyno-io/sp2p/internal/conn"
@@ -165,6 +166,7 @@ type PreviewFetch struct {
 	l      *link.Link
 	ctx    context.Context
 	cancel context.CancelFunc
+	ran    atomic.Bool
 }
 
 // NewPreviewFetch prepares a preview fetch. It does no I/O until Run. A nil
@@ -178,9 +180,13 @@ func NewPreviewFetch(o *Options, l *Link) *PreviewFetch {
 	return f
 }
 
-// Run fetches the preview (call it once) with the same 20 second timeout as FetchPreview. It
+// Run fetches the preview. It may be called once: a second call fails with
+// invalid_request. It uses the same 20 second timeout as FetchPreview. It
 // returns code cancelled after Cancel, including a Cancel that came first.
 func (f *PreviewFetch) Run() (*Preview, error) {
+	if f.ran.Swap(true) {
+		return nil, newError(CodeInvalidRequest, "preview fetch already run")
+	}
 	defer f.cancel()
 	if f.l == nil {
 		return nil, newError(CodeInvalidRequest, "missing link")

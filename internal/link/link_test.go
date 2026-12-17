@@ -260,9 +260,9 @@ func TestAppURLRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", in, err)
 		}
-		app := l.AppURL()
-		if !strings.HasPrefix(app, "sp2p://") {
-			t.Fatalf("AppURL = %q", app)
+		app, ok := l.AppURL()
+		if !ok || !strings.HasPrefix(app, "sp2p://") {
+			t.Fatalf("AppURL(%q) = %q, %v", in, app, ok)
 		}
 		back, err := Parse(app, "")
 		if err != nil {
@@ -270,6 +270,23 @@ func TestAppURLRoundTrip(t *testing.T) {
 		}
 		if !back.Equal(l) || back.Server() != l.Server() || back.ShareURL() != l.ShareURL() {
 			t.Errorf("round trip changed the link: %q -> %q", l.ShareURL(), back.ShareURL())
+		}
+	}
+}
+
+// Links that sp2p:// cannot represent must say so instead of changing scheme.
+func TestAppURLRefusesUnrepresentableLinks(t *testing.T) {
+	for name, tc := range map[string]struct{ in, def string }{
+		"https loopback ip":   {"https://127.0.0.1:8443/r#" + testCode, ""},
+		"https localhost":     {"https://localhost/r#" + testCode, ""},
+		"http default server": {testCode, "http://192.168.1.5:8080"},
+	} {
+		l, err := Parse(tc.in, tc.def)
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", name, err)
+		}
+		if app, ok := l.AppURL(); ok {
+			t.Errorf("%s: AppURL = %q, want not representable", name, app)
 		}
 	}
 }

@@ -302,10 +302,19 @@ func (l *Link) Server() string {
 }
 
 // AppURL returns the sp2p:// form of the link, with the code in the fragment.
-// Parsing it gives back the same link: sp2p:// maps to https except for
-// loopback hosts, which map to http (the only http links Parse accepts).
-func (l *Link) AppURL() string {
-	return "sp2p://" + l.hostPort() + "/r#" + l.Code()
+// The sp2p:// scheme names no transport: Parse maps it to http for loopback
+// hosts and https for everything else. ok is false when this link's scheme is
+// not what that mapping gives for its host (an https loopback link, or an http
+// link to a non-loopback default server), so no sp2p:// URL can represent it.
+func (l *Link) AppURL() (url string, ok bool) {
+	want := "https"
+	if isLoopback(l.host) {
+		want = "http"
+	}
+	if l.scheme != want {
+		return "", false
+	}
+	return "sp2p://" + l.hostPort() + "/r#" + l.Code(), true
 }
 
 // Host returns the lower-case host with any explicit port.

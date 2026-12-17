@@ -35,10 +35,13 @@ type Listener interface {
 	OnPeer(clientType string)
 	OnVerifyCode(code string)
 	// OnConnection reports a connection method's progress. method is a stable
-	// token, "tcp" or "webrtc"; state is "trying", "connected", "failed" or
-	// "skipped"; relayed is true only on a "connected" event whose route goes
-	// through a TURN relay. detail is a human-readable display string (for
-	// example "Direct TCP", an address, or an error) and may change.
+	// token, "tcp" or "webrtc"; state is "trying", "connected", "failed",
+	// "skipped" or "selected". "selected" is sent once, and is the
+	// authoritative route in use (a losing method may still report
+	// "connected" after it is chosen); relayed is true only on "connected" and
+	// "selected" events whose route goes through a TURN relay. detail is a
+	// human-readable display string (for example "Direct TCP", an address, or
+	// an error; empty on "selected") and may change.
 	OnConnection(method, state string, relayed bool, detail string)
 	OnMetadata(name string, size int64, isFolder bool, fileCount int64)
 	// OnApprovalNeeded asks the user to accept an incoming transfer that did
@@ -222,6 +225,12 @@ func methodToken(m string) string {
 }
 
 func (h *handler) OnConnectionMethodsReset() {}
+
+// OnConnectionSelected implements flow.ConnectionSelectedHandler: the
+// authoritative route, reported once the winner is chosen.
+func (h *handler) OnConnectionSelected(method string, relayed bool) {
+	h.t.q.push(func(l Listener) { l.OnConnection(method, "selected", relayed, "") })
+}
 
 func (h *handler) OnMetadata(meta *transfer.Metadata) {
 	size := int64(meta.Size)

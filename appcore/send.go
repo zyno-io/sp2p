@@ -103,16 +103,44 @@ func StartSend(o *Options, r *SendRequest, l Listener) (*Transfer, error) {
 		MaxRearms:     maxRearms,
 	}
 	go func() {
-		meta, reader, cleanup, err := req.prepare(ctx)
+		// Prepare runs in its own goroutine so Cancel is prompt even while a
+		// filesystem call (open, stat, walk) blocks; a late result is cleaned up.
+		type prepared struct {
+			meta    *transfer.Metadata
+			reader  io.Reader
+			cleanup func()
+			err     error
+		}
+		ch := make(chan prepared, 1)
+		go func() {
+			m, rd, c, e := prepareFn(req, ctx)
+			ch <- prepared{m, rd, c, e}
+		}()
+		var p prepared
+		select {
+		case p = <-ch:
+		case <-ctx.Done():
+			go func() {
+				if late := <-ch; late.err == nil && late.cleanup != nil {
+					late.cleanup()
+				}
+			}()
+			t.finish(ctx.Err(), "")
+			return
+		}
+		err := p.err
 		if err == nil {
-			defer cleanup()
-			cfg.Meta, cfg.Reader = meta, reader
+			defer p.cleanup()
+			cfg.Meta, cfg.Reader = p.meta, p.reader
 			err = flow.Send(ctx, cfg, h)
 		}
 		t.finish(err, "")
 	}()
 	return t, nil
 }
+
+// prepareFn is SendRequest.prepare; tests replace it.
+var prepareFn = (*SendRequest).prepare
 
 func (r *SendRequest) prepare(ctx context.Context) (*transfer.Metadata, io.Reader, func(), error) {
 	if len(r.paths) > 0 {
@@ -210,6 +238,9 @@ func archiveName(entries []entry) string {
 // permission prompt). It stops waiting when ctx ends; a descriptor that
 // arrives later is closed.
 func openEntry(ctx context.Context, name string, o Opener) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	type result struct {
 		fd  int64
 		err error
