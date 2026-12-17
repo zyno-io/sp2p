@@ -10,10 +10,11 @@ import only this package.
 | Call | Purpose |
 |---|---|
 | `CoreVersion()` | Module version (`-X github.com/zyno-io/sp2p/appcore.version=...`, else `dev`) |
-| `NewOptions()` | `ServerURL`, `ClientApp` (`desktop`/`ios`/`android`), `ClientVersion`, `CacheDir`, `AllowRelay`, `Parallel` |
+| `NewOptions()` | `ServerURL`, `ClientApp` (`desktop`/`ios`/`android`), `ClientVersion`, `CacheDir`, `AllowRelay`, `Parallel`; `SetTransport("auto"\|"tcp"\|"webrtc")` forces a connection lane (tests and diagnostics; invalid value is `invalid_request`) |
 | `ParseLink(input, defaultServer)` | https, `sp2p://` and bare `id-seed` links |
 | `FetchPreview(opts, link)` | Name, size, folder flag, file count (20 s timeout) |
-| `NewSendRequest()` / `StartSend` | `AddPath`, `AddEntry(name, size, modUnix, Opener)`, `SetName` |
+| `NewPreviewFetch(opts, link)` | Cancellable fetch: `Run()` blocks (call it off the UI thread) and returns the `*Preview`; `Cancel()` from any thread makes `Run` fail with `cancelled`. `FetchPreview` is `NewPreviewFetch(...).Run()` |
+| `NewSendRequest()` / `StartSend` | `AddPath`, `AddEntry(name, size, modUnix, Opener)`, `SetName`. `StartSend` returns immediately; walking paths and opening entries happen on the transfer, so `Cancel` stops them and prepare errors arrive through `OnError`/`Await` (only an invalid server URL or an empty/mixed request fail synchronously) |
 | `NewReceiveRequest()` / `StartReceive` | `OutputDir`, `MaxBytes` (required for streaming senders), `SetApprovedPreview`, or `SetOutputFD` for a single file (the core owns and closes the fd; the request forgets it) |
 | `Transfer` | `Cancel`, `AnswerRelay`, `Approve`, `Await` (Java: `wait` is taken), `Done` |
 | `ErrorCode(err)` | Stable code for errors from this package |
@@ -62,6 +63,29 @@ browser receiver does); apps may add it later.
 
 `connecting`, `registered`, `peer_joined`, `key_exchange`, `p2p_connecting`,
 `p2p_connected`, `awaiting_approval`, `transferring`, `done`.
+
+Phases are **not linear**. On a receive, `transferring` can arrive before
+`awaiting_approval`, and `awaiting_approval` is also reported when the
+transfer is auto-approved. Drive the UI from the events (`OnApprovalNeeded`,
+`OnMetadata`, `OnProgress`, `OnConnection`, `OnComplete`, `OnError`), not from
+`OnPhase`, which is only for diagnostics.
+
+## Connection and update events
+
+`OnConnection(method, state, relayed, detail)`: `method` is a stable token,
+`tcp` or `webrtc` (never parse `detail`, which is a display string such as
+`Direct TCP` or an error text and may change). `state` is `trying`,
+`connected`, `failed` or `skipped`. `relayed` is true only on a `connected`
+event whose route goes through a TURN relay. The last `connected` event is the
+method in use (a TCP connection can win after WebRTC connected).
+
+Relay detection: for WebRTC it is read once from the selected ICE candidate
+pair when the data channel opens (relayed if either candidate is of type
+`relay`). It is not re-read if ICE later switches pairs, and TCP is never
+relayed, so a path that changes route after connecting is not reflected.
+
+`OnUpdateAvailable(latestVersion)` fires when the server reports a newer
+version than `Options.ClientVersion` (never with an empty `ClientVersion`).
 
 ## Error codes
 
