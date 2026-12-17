@@ -301,3 +301,18 @@ func TestRealTransferReportsSelectedRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestIsNewerVersion(t *testing.T) {
+	for _, tc := range []struct {
+		cur, cand string
+		want      bool
+	}{
+		{"1.0.0", "1.0.1", true}, {"1.2.0", "1.10.0", true}, {"1.0.0", "1.0.0", false},
+		{"2.0.0", "1.9.9", false}, {"", "1.0.0", false}, {"dev", "1.0.0", false},
+		{"0.0.0", "1.2.3", true}, {"0.0.0", "not-a-version", false},
+	} {
+		if got := IsNewerVersion(tc.cur, tc.cand); got != tc.want {
+			t.Errorf("IsNewerVersion(%q, %q) = %v, want %v", tc.cur, tc.cand, got, tc.want)
+		}
+	}
+}
