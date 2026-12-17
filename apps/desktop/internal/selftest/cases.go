@@ -29,7 +29,7 @@ type rig struct {
 	statuses map[string][]string // transfer ID -> statuses seen, in order
 }
 
-func newRig(o Options) (*rig, error) {
+func newRig(o Options, transport string) (*rig, error) {
 	dir, err := os.MkdirTemp("", "sp2p-selftest-")
 	if err != nil {
 		return nil, fmt.Errorf("temp dir: %w", err)
@@ -44,6 +44,7 @@ func newRig(o Options) (*rig, error) {
 		AppVersion:   o.Version,
 		DownloadsDir: r.dest,
 		Emit:         r.record,
+		Transport:    transport,
 	})
 	return r, nil
 }
@@ -294,7 +295,7 @@ func caseAppAppFile(ctx context.Context, r *rig, o Options) (CaseResult, error) 
 	if err != nil {
 		return CaseResult{}, err
 	}
-	res := CaseResult{Bytes: rt.Done, Method: rt.Method}
+	res := CaseResult{Bytes: rt.Done, Method: rt.Method, Relayed: rt.Relayed}
 	if rt.SavedPath == "" {
 		return res, fmt.Errorf("no saved path")
 	}
@@ -305,6 +306,24 @@ func caseAppAppFile(ctx context.Context, r *rig, o Options) (CaseResult, error) 
 		return res, fmt.Errorf("verify codes differ or are empty")
 	}
 	return res, nil
+}
+
+// laneCase sends a file app to app with the connection lane forced, and
+// requires that the lane actually used was that one, over a direct route.
+func laneCase(lane string) func(context.Context, *rig, Options) (CaseResult, error) {
+	return func(ctx context.Context, r *rig, o Options) (CaseResult, error) {
+		res, err := caseAppAppFile(ctx, r, o)
+		if err != nil {
+			return res, err
+		}
+		if res.Method != lane {
+			return res, fmt.Errorf("forced %s lane but the transfer used %q", lane, res.Method)
+		}
+		if res.Relayed {
+			return res, fmt.Errorf("the %s lane reported a relayed route without a relay", lane)
+		}
+		return res, nil
+	}
 }
 
 func caseAppAppFolder(ctx context.Context, r *rig, o Options) (CaseResult, error) {
