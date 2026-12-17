@@ -147,6 +147,7 @@ function Start-Sender([string]$label) {
                     $code = [string]$obj.code
                     $session = $code.Split('-')[0]
                     Write-Host "sender $label session: $session"
+                    Start-Sleep -Seconds 1 # let the sender upload its preview, so the app's first fetch finds it
                     return @{ Code = $code; Session = $session }
                 }
             }
@@ -157,7 +158,7 @@ function Start-Sender([string]$label) {
 }
 
 function Test-LinkEvent($ev, [string]$session) {
-    return ($ev.event -eq 'link' -and $ev.sessionId -eq $session -and ($ev.status -eq 'ready' -or $ev.status -eq 'unavailable'))
+    return ($ev.event -eq 'link' -and $ev.sessionId -eq $session -and $ev.status -eq 'ready')
 }
 
 # Broadcasts WM_SETTINGCHANGE so shell-launched processes can pick up user env.
