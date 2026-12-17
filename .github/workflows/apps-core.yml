@@ -1,0 +1,111 @@
+name: Apps core
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "appcore/**"
+      - "internal/**"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/apps/**"
+      - ".github/workflows/apps-core.yml"
+  pull_request:
+    paths:
+      - "appcore/**"
+      - "internal/**"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/apps/**"
+      - ".github/workflows/apps-core.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-core-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bind-module:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Replace directives match the root module
+        run: |
+          # The bind module repeats the root replaces (dependency replaces are
+          # ignored); only its own replace of the root module may differ.
+          root="$(grep -h '^replace ' go.mod | sort)"
+          bind="$(grep -h '^replace ' scripts/apps/bind/go.mod | grep -v 'github.com/zyno-io/sp2p =>' | sort)"
+          if [ "$root" != "$bind" ]; then
+            echo "replace directives differ between go.mod and scripts/apps/bind/go.mod" >&2
+            diff <(echo "$root") <(echo "$bind") >&2 || true
+            exit 1
+          fi
+      - name: Bind module is tidy
+        working-directory: scripts/apps/bind
+        run: go mod tidy -diff
+      - name: Test appcore against the shipped dependency versions
+        working-directory: scripts/apps/bind
+        run: go test github.com/zyno-io/sp2p/appcore
+
+  android-bind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # setup-java is not used by any other workflow yet; pinned by full SHA.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Select the Android NDK
+        run: |
+          if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ]; then
+            echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          else
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006"
+            echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+          fi
+      - name: Build the AAR
+        run: |
+          set -o pipefail
+          scripts/apps/build-aar.sh "ci-${GITHUB_SHA::8}" | tee aar-sizes.txt
+      - name: Sizes
+        if: always()
+        run: |
+          {
+            echo '### Android AAR'
+            echo '```'
+            cat aar-sizes.txt 2>/dev/null || echo 'build failed'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  ios-bind:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Build the xcframework
+        run: |
+          set -o pipefail
+          scripts/apps/build-xcframework.sh "ci-${GITHUB_SHA::8}" | tee xcframework-sizes.txt
+      - name: Sizes
+        if: always()
+        run: |
+          {
+            echo '### iOS xcframework'
+            echo '```'
+            cat xcframework-sizes.txt 2>/dev/null || echo 'build failed'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

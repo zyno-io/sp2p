@@ -19,7 +19,9 @@ func signalingError(e signal.Error) error {
 	if e.Code == signal.ErrCodeVersionMismatch {
 		return fmt.Errorf("unsupported signaling protocol; upgrade the peer/server")
 	}
-	return fmt.Errorf("server error: %s", e.Message)
+	// A *signal.ServerError reads "server error: <message>" and lets callers
+	// recover the code with errors.As.
+	return &signal.ServerError{Code: e.Code, Message: e.Message, RetryAfterMs: e.RetryAfterMs}
 }
 
 // senderLinkError maps an error from the sender's signaling link to the

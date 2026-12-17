@@ -466,7 +466,7 @@ the nomination so the agent nominates another valid pair. That fix is
 proposed upstream as [pion/ice#1021](https://github.com/pion/ice/pull/1021)
 (against `main`, ice v5). Until the pion/webrtc version sp2p uses includes
 it, `go.mod` replaces `pion/ice/v4` with `github.com/zynoconsulting/ice/v4`
-(v4.4.4 plus the same change). With it, all four CLI↔browser `engines`
+(v4.4.4 plus the same change; `scripts/apps/bind/go.mod` repeats that replace for the apps build, and CI checks the two match). With it, all four CLI↔browser `engines`
 cells passed 20 of 20 on the same Mac.
 
 Still open: browser↔browser cells on a multi-homed host (neither side uses

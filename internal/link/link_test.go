@@ -33,6 +33,10 @@ func TestParseAccepted(t *testing.T) {
 		{"sp2p fragment", "sp2p://sp2p.io/r#" + testCode, "", "https://sp2p.io", testCode, false},
 		{"sp2p query", "sp2p://sp2p.io:444/r?c=" + testCode, "", "https://sp2p.io:444", testCode, false},
 		{"sp2p query pqc", "SP2P://sp2p.io/r?c=" + testPQCode, "", "https://sp2p.io", testPQCode, true},
+		{"sp2p loopback ipv4 is http", "sp2p://127.0.0.1:8080/r#" + testCode, "", "http://127.0.0.1:8080", testCode, false},
+		{"sp2p loopback ipv6 is http", "sp2p://[::1]:8080/r?c=" + testCode, "", "http://[::1]:8080", testCode, false},
+		{"sp2p localhost is http", "sp2p://localhost:9/r#" + testCode, "", "http://localhost:9", testCode, false},
+		{"sp2p public host is https", "sp2p://sp2p.example:8443/r#" + testCode, "", "https://sp2p.example:8443", testCode, false},
 		{"http localhost", "http://localhost:8080/r#" + testCode, "", "http://localhost:8080", testCode, false},
 		{"http 127", "http://127.0.0.1:9/r#" + testCode, "", "http://127.0.0.1:9", testCode, false},
 		{"http ipv6 loopback", "http://[::1]:8080/r#" + testCode, "", "http://[::1]:8080", testCode, false},
@@ -241,5 +245,48 @@ func TestIsDefaultServerDefaultPorts(t *testing.T) {
 	}
 	if !plain.IsDefaultServer("http://localhost") || plain.IsDefaultServer("https://localhost") {
 		t.Error("http default port handling")
+	}
+}
+
+func TestAppURLRoundTrip(t *testing.T) {
+	for _, in := range []string{
+		"http://127.0.0.1:8080/r#" + testCode,
+		"http://[::1]:8080/r#" + testCode,
+		"http://localhost/r#" + testPQCode,
+		"https://sp2p.io/r#" + testCode,
+		"https://host.example:8443/r#" + testCode,
+	} {
+		l, err := Parse(in, "")
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", in, err)
+		}
+		app, ok := l.AppURL()
+		if !ok || !strings.HasPrefix(app, "sp2p://") {
+			t.Fatalf("AppURL(%q) = %q, %v", in, app, ok)
+		}
+		back, err := Parse(app, "")
+		if err != nil {
+			t.Fatalf("Parse(AppURL): %v", err)
+		}
+		if !back.Equal(l) || back.Server() != l.Server() || back.ShareURL() != l.ShareURL() {
+			t.Errorf("round trip changed the link: %q -> %q", l.ShareURL(), back.ShareURL())
+		}
+	}
+}
+
+// Links that sp2p:// cannot represent must say so instead of changing scheme.
+func TestAppURLRefusesUnrepresentableLinks(t *testing.T) {
+	for name, tc := range map[string]struct{ in, def string }{
+		"https loopback ip":   {"https://127.0.0.1:8443/r#" + testCode, ""},
+		"https localhost":     {"https://localhost/r#" + testCode, ""},
+		"http default server": {testCode, "http://192.168.1.5:8080"},
+	} {
+		l, err := Parse(tc.in, tc.def)
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", name, err)
+		}
+		if app, ok := l.AppURL(); ok {
+			t.Errorf("%s: AppURL = %q, want not representable", name, app)
+		}
 	}
 }

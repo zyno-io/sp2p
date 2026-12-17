@@ -28,6 +28,7 @@ type SendConfig struct {
 	LegacyCrypto       bool               // Create an unversioned link for an older receiver
 	RelayOK            bool               // Allow TURN relay without prompting
 	ClientVersion      string             // Client version for update check
+	ClientApp          string             // native host app id ("desktop", "ios", "android"); empty for the CLI
 	CompressLevel      int                // zstd compression level (0=disabled, 1-9)
 	Transport          string             // conn.TransportAuto, conn.TransportTCP, or conn.TransportWebRTC
 	Parallel           int                // connections: 0=auto, 1=single, 2-6=request count (WebRTC auto uses up to 8)
@@ -60,6 +61,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 		ClientType: signal.ClientTypeCLI,
 		ClientOS:   runtime.GOOS,
 		ClientArch: runtime.GOARCH,
+		ClientApp:  cfg.ClientApp,
 	}, onState)
 	if err != nil {
 		return senderLinkError(err, h)
@@ -162,6 +164,9 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 			relayWatch := conn.WatchRelay(asig)
 			defer relayWatch.Close()
 			peerClientType := pj.ClientType
+			if peers, ok := h.(PeerHandler); ok {
+				peers.OnPeerClientType(peerClientType)
+			}
 			ah.OnVerbose(fmt.Sprintf("peer joined (clientType=%s)", peerClientType))
 			ah.OnPhaseChanged(PhasePeerJoined)
 			ah.OnPhaseChanged(PhaseKeyExchange)
@@ -321,6 +326,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 			// AttemptContext goroutine exits right after this attempt instead of
 			// lingering for the rest of the transfer.
 			relayWatch.Close()
+			reportSelected(ah, aest)
 			ah.OnPhaseChanged(PhaseP2PConnected)
 
 			// If a large file ended up on WebRTC despite the TCP preference window,

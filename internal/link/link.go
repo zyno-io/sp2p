@@ -150,8 +150,10 @@ func parseURL(input string) (*Link, error) {
 		return nil, errors.New("transfer link has no code")
 	}
 
+	// An sp2p:// link carries no scheme of its own: https, except for a
+	// loopback host, which is a local development server and speaks http.
 	l := &Link{host: host, port: port, scheme: "https"}
-	if scheme == "http" {
+	if scheme == "http" || (scheme == "sp2p" && isLoopback(host)) {
 		l.scheme = "http"
 	}
 	if err := l.setCode(code); err != nil {
@@ -297,6 +299,22 @@ func isBase62(s string) bool {
 // Server returns the base URL without a trailing slash.
 func (l *Link) Server() string {
 	return l.scheme + "://" + l.hostPort()
+}
+
+// AppURL returns the sp2p:// form of the link, with the code in the fragment.
+// The sp2p:// scheme names no transport: Parse maps it to http for loopback
+// hosts and https for everything else. ok is false when this link's scheme is
+// not what that mapping gives for its host (an https loopback link, or an http
+// link to a non-loopback default server), so no sp2p:// URL can represent it.
+func (l *Link) AppURL() (url string, ok bool) {
+	want := "https"
+	if isLoopback(l.host) {
+		want = "http"
+	}
+	if l.scheme != want {
+		return "", false
+	}
+	return "sp2p://" + l.hostPort() + "/r#" + l.Code(), true
 }
 
 // Host returns the lower-case host with any explicit port.

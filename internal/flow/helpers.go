@@ -213,6 +213,12 @@ func logVerbose(f func(string), msg string, args ...any) {
 
 // PrepareInput prepares the file/folder/stdin for sending.
 func PrepareInput(paths []string, name string, streamArchive bool) (*transfer.Metadata, io.Reader, func(), error) {
+	return PrepareInputContext(context.Background(), paths, name, streamArchive)
+}
+
+// PrepareInputContext is PrepareInput with a context checked while scanning
+// folders, so preparing a very large tree can be cancelled.
+func PrepareInputContext(ctx context.Context, paths []string, name string, streamArchive bool) (*transfer.Metadata, io.Reader, func(), error) {
 	noop := func() {}
 	if len(paths) == 1 && paths[0] == "-" {
 		if streamArchive {
@@ -230,7 +236,7 @@ func PrepareInput(paths []string, name string, streamArchive bool) (*transfer.Me
 
 	// Multiple paths: tar them together as a folder.
 	if len(paths) > 1 {
-		return prepareArchiveInput(paths, fmt.Sprintf("%d-files", len(paths)), streamArchive)
+		return prepareArchiveInput(ctx, paths, fmt.Sprintf("%d-files", len(paths)), streamArchive)
 	}
 
 	path := paths[0]
@@ -241,7 +247,7 @@ func PrepareInput(paths []string, name string, streamArchive bool) (*transfer.Me
 	}
 
 	if info.IsDir() {
-		return prepareArchiveInput(paths, filepath.Base(path), streamArchive)
+		return prepareArchiveInput(ctx, paths, filepath.Base(path), streamArchive)
 	}
 	if streamArchive {
 		return nil, nil, noop, fmt.Errorf("-stream requires a folder or multiple paths")
@@ -264,7 +270,7 @@ func PrepareInput(paths []string, name string, streamArchive bool) (*transfer.Me
 	}, f, func() { f.Close() }, nil
 }
 
-func prepareArchiveInput(paths []string, name string, streaming bool) (*transfer.Metadata, io.Reader, func(), error) {
+func prepareArchiveInput(ctx context.Context, paths []string, name string, streaming bool) (*transfer.Metadata, io.Reader, func(), error) {
 	meta := &transfer.Metadata{Name: name, IsFolder: true, StreamMode: streaming}
 	var reader *archive.TarReader
 	var info archive.TarInfo
@@ -272,7 +278,7 @@ func prepareArchiveInput(paths []string, name string, streaming bool) (*transfer
 	if streaming {
 		reader, err = archive.NewStreamingTarReader(paths)
 	} else {
-		reader, info, err = archive.NewTarReader(paths)
+		reader, info, err = archive.NewTarReaderContext(ctx, paths)
 	}
 	if err != nil {
 		return nil, nil, func() {}, fmt.Errorf("preparing archive: %w", err)

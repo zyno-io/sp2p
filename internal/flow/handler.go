@@ -115,6 +115,35 @@ type RearmHandler interface {
 	OnRearm(reason string, attempt, max int)
 }
 
+// ConnectionSelectedHandler is implemented by handlers that want the final,
+// authoritative P2P route once the winner is chosen. method is "tcp" or
+// "webrtc"; relayed is true when WebRTC runs through a TURN relay. The
+// per-method status events (OnConnectionStatus) are progress only: a losing
+// method can still report "connected" after the winner is known.
+type ConnectionSelectedHandler interface {
+	OnConnectionSelected(method string, relayed bool)
+}
+
+// reportSelected tells an interested handler which route won.
+func reportSelected(h any, res *conn.EstablishResult) {
+	sh, ok := h.(ConnectionSelectedHandler)
+	if !ok || res == nil {
+		return
+	}
+	method := "tcp"
+	if res.Method == "WebRTC" {
+		method = "webrtc"
+	}
+	sh.OnConnectionSelected(method, res.Relayed)
+}
+
+// PeerHandler is implemented by handlers that want the connected peer's client
+// type ("cli", "web", ...) as soon as it is known. It is an unauthenticated
+// hint, like the transport selection that already uses it.
+type PeerHandler interface {
+	OnPeerClientType(clientType string)
+}
+
 // Re-arm reasons passed to RearmHandler.OnRearm.
 const (
 	RearmPeerLeft          = "peer_left"           // the receiver left during pairing

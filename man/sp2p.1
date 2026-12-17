@@ -105,6 +105,13 @@ Quote a link so the shell does not treat
 .B #
 as a comment.
 A link names its server, which is used for that run.
+An
+.I sp2p://
+link uses https, except for a loopback host
+.RB ( localhost ,
+.BR 127.0.0.1 ,
+.BR ::1 ),
+which uses plain http.
 It is an error if
 .BR \-server ,
 .BR SP2P_SERVER ,

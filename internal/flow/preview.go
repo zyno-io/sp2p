@@ -148,6 +148,21 @@ func fetchPreviewOnce(ctx context.Context, l *link.Link, c *http.Client) (int, s
 	return resp.StatusCode, resp.Status, body, nil
 }
 
+// PreviewName applies the preview's name cleaning to a sender-supplied name:
+// keep only the last path segment, treat empty, "." and ".." as no name, and
+// sanitize for display. Senders may legitimately produce names containing
+// separators (stdin -name dir/file.txt, a drive root, backslashes on POSIX).
+func PreviewName(raw string) string {
+	name := strings.ReplaceAll(raw, "\x00", "")
+	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
+		name = name[i+1:]
+	}
+	if name == "." || name == ".." {
+		name = ""
+	}
+	return safetext.Sanitize(name)
+}
+
 func decodePreview(seed, blob []byte) (*Preview, error) {
 	plain, err := crypto.DecryptFileInfo(seed, blob)
 	if err != nil {
@@ -167,22 +182,11 @@ func decodePreview(seed, blob []byte) (*Preview, error) {
 	if w.FileCount < 0 || w.FileCount > maxPreviewFiles {
 		return nil, fmt.Errorf("%w: bad file count", ErrPreviewMalformed)
 	}
-	// Mirror the receiver: keep only the last path segment. Empty, ".", and
-	// ".." (for example from "sp2p send .") become "" so the UI can show a
-	// generic title. Senders may legitimately produce names containing
-	// separators (stdin -name dir/file.txt, a drive root, backslashes on POSIX).
-	name := strings.ReplaceAll(w.Name, "\x00", "")
-	if len(name) > maxPreviewName {
+	if len(strings.ReplaceAll(w.Name, "\x00", "")) > maxPreviewName {
 		return nil, fmt.Errorf("%w: name too long", ErrPreviewMalformed)
 	}
-	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
-		name = name[i+1:]
-	}
-	if name == "." || name == ".." {
-		name = ""
-	}
 	return &Preview{
-		Name:      safetext.Sanitize(name),
+		Name:      PreviewName(w.Name),
 		Size:      w.Size,
 		IsFolder:  w.IsFolder,
 		FileCount: w.FileCount,
