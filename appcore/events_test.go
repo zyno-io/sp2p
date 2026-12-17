@@ -3,7 +3,11 @@
 package appcore
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -104,5 +108,85 @@ func TestPreviewFetchCancel(t *testing.T) {
 	}
 	if _, err := NewPreviewFetch(s.options(), nil).Run(); ErrorCode(err) != CodeInvalidRequest {
 		t.Fatalf("nil link err = %v", err)
+	}
+}
+
+// blockingOpener blocks in Open until released, signaling when it is reached.
+type blockingOpener struct {
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (o blockingOpener) Open() (int64, error) {
+	select {
+	case o.reached <- struct{}{}:
+	default:
+	}
+	<-o.release
+	return -1, errors.New("released")
+}
+
+func TestStartSendReturnsImmediatelyAndCancelsPrepare(t *testing.T) {
+	s := startServer(t)
+	// A walk over many entries whose names are valid but whose count makes
+	// preparation slow enough that Cancel lands during it.
+	dir := t.TempDir()
+	for i := 0; i < 2000; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%04d", i)), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := NewSendRequest()
+	req.AddPath(dir)
+	rec := newRecorder(t)
+	begin := time.Now()
+	tr, err := StartSend(s.options(), req, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Cancel()
+	if err := waitTransfer(t, tr); ErrorCode(err) != CodeCancelled {
+		t.Fatalf("err = %v (%q)", err, ErrorCode(err))
+	}
+	if time.Since(begin) > 5*time.Second {
+		t.Fatal("slow")
+	}
+	if rec.count("link") != 0 || rec.count("error") != 1 {
+		t.Errorf("events: %v", rec.names())
+	}
+	noOverlap(t, rec)
+}
+
+func TestCancelDuringSlowOpener(t *testing.T) {
+	s := startServer(t)
+	op := blockingOpener{reached: make(chan struct{}, 1), release: make(chan struct{})}
+	t.Cleanup(func() { close(op.release) })
+	req := NewSendRequest()
+	req.AddEntry("one.bin", 10, 0, op)
+	sender, _, l := startSend(t, s, req)
+	recv, _ := receive(t, s, l, outDirReq(t.TempDir()))
+	waitFor(t, op.reached, "opener")
+	sender.Cancel()
+	recv.Cancel()
+	if err := waitTransfer(t, sender); ErrorCode(err) != CodeCancelled {
+		t.Fatalf("err = %v (%q)", err, ErrorCode(err))
+	}
+	waitTransfer(t, recv)
+}
+
+func TestPrepareErrorsArriveAsynchronously(t *testing.T) {
+	s := startServer(t)
+	req := NewSendRequest()
+	req.AddEntry("bad.bin", -1, 0, blockingOpener{})
+	rec := newRecorder(t)
+	tr, err := StartSend(s.options(), req, rec)
+	if err != nil {
+		t.Fatalf("StartSend: %v", err)
+	}
+	if err := waitTransfer(t, tr); ErrorCode(err) != CodeInvalidRequest {
+		t.Fatalf("err = %v", err)
+	}
+	if rec.lastCode != CodeInvalidRequest {
+		t.Errorf("OnError code = %q", rec.lastCode)
 	}
 }

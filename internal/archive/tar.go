@@ -4,6 +4,7 @@ package archive
 
 import (
 	"archive/tar"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -30,10 +31,17 @@ type TarReader struct {
 // NewTarReader scans the selected paths and streams the resulting archive.
 // The metadata and the stream use the same entries and headers.
 func NewTarReader(paths []string) (*TarReader, TarInfo, error) {
+	return NewTarReaderContext(context.Background(), paths)
+}
+
+// NewTarReaderContext is NewTarReader with a context checked between scanned
+// entries, so a scan of a large tree can be cancelled. ctx only bounds the
+// scan, not the streaming afterwards.
+func NewTarReaderContext(ctx context.Context, paths []string) (*TarReader, TarInfo, error) {
 	var sources []tarSource
 	var info TarInfo
 	for _, path := range paths {
-		source, err := scanTarSource(path, &info)
+		source, err := scanTarSource(ctx, path, &info)
 		if err != nil {
 			return nil, TarInfo{}, err
 		}
@@ -71,6 +79,12 @@ type Entry struct {
 // opened only as each entry is written, and a source yielding a different
 // number of bytes than Size fails the archive, naming the entry.
 func NewTarReaderFromEntries(entries []Entry) (*TarReader, TarInfo, error) {
+	return NewTarReaderFromEntriesContext(context.Background(), entries)
+}
+
+// NewTarReaderFromEntriesContext is NewTarReaderFromEntries with a context
+// checked between entries.
+func NewTarReaderFromEntriesContext(ctx context.Context, entries []Entry) (*TarReader, TarInfo, error) {
 	if len(entries) == 0 {
 		return nil, TarInfo{}, errors.New("no archive entries")
 	}
@@ -112,6 +126,9 @@ func NewTarReaderFromEntries(entries []Entry) (*TarReader, TarInfo, error) {
 	}
 
 	for i := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, TarInfo{}, err
+		}
 		e := &entries[i]
 		if err := validateEntryName(e.Name); err != nil {
 			return nil, TarInfo{}, err
@@ -371,7 +388,7 @@ func (c *headerCounter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func scanTarSource(path string, info *TarInfo) (tarSource, error) {
+func scanTarSource(ctx context.Context, path string, info *TarInfo) (tarSource, error) {
 	var source tarSource
 	st, err := os.Stat(path)
 	if err != nil {
@@ -379,6 +396,9 @@ func scanTarSource(path string, info *TarInfo) (tarSource, error) {
 	}
 	base := filepath.Base(path)
 	addEntry := func(path, name string, st os.FileInfo) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// Only regular files and directories. Skip links, sockets, and devices.
 		if !st.Mode().IsRegular() && !st.IsDir() {
 			return nil

@@ -699,8 +699,18 @@ func TestRequestValidation(t *testing.T) {
 	}
 	missing := NewSendRequest()
 	missing.AddPath(filepath.Join(t.TempDir(), "nope"))
-	if _, err := StartSend(s.options(), missing, rec); ErrorCode(err) != CodeInvalidRequest {
+	// Prepare errors are asynchronous: StartSend returns and the error
+	// arrives through Await and OnError.
+	mrec := newRecorder(t)
+	mtr, err := StartSend(s.options(), missing, mrec)
+	if err != nil {
+		t.Fatalf("missing path: StartSend failed synchronously: %v", err)
+	}
+	if err := waitTransfer(t, mtr); ErrorCode(err) != CodeInvalidRequest {
 		t.Errorf("missing path: %v", err)
+	}
+	if mrec.lastCode != CodeInvalidRequest {
+		t.Errorf("missing path OnError code = %q", mrec.lastCode)
 	}
 	bad := s.options()
 	bad.ServerURL = "ftp://x"
