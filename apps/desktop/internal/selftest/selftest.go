@@ -41,6 +41,7 @@ type CaseResult struct {
 	Ms        int64  `json:"ms"`
 	Bytes     int64  `json:"bytes"`
 	Method    string `json:"method"`
+	Relayed   bool   `json:"relayed"`
 	ErrorCode string `json:"errorCode"`
 	Error     string `json:"error,omitempty"`
 	Skipped   bool   `json:"skipped,omitempty"`
@@ -136,7 +137,7 @@ func Main(args []string, version string, stdout, stderr io.Writer) int {
 func printTable(w io.Writer, rep Report) {
 	fmt.Fprintf(w, "sp2p-desktop %s (core %s) on %s/%s\n", rep.Version, rep.CoreVersion, rep.OS, rep.Arch)
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "CASE\tRESULT\tMS\tBYTES\tMETHOD\tERROR")
+	fmt.Fprintln(tw, "CASE\tRESULT\tMS\tBYTES\tMETHOD\tRELAYED\tERROR")
 	for _, c := range rep.Cases {
 		res := "ok"
 		switch {
@@ -145,7 +146,7 @@ func printTable(w io.Writer, rep Report) {
 		case !c.OK:
 			res = "FAIL"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\t%s\n", c.Name, res, c.Ms, c.Bytes, c.Method, c.Error)
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\t%v\t%s\n", c.Name, res, c.Ms, c.Bytes, c.Method, c.Relayed, c.Error)
 	}
 	tw.Flush()
 }
@@ -162,15 +163,18 @@ func writeReport(path string, rep Report) error {
 func Run(ctx context.Context, o Options) Report {
 	rep := Report{Version: o.Version, CoreVersion: appcore.CoreVersion(), OS: runtime.GOOS, Arch: runtime.GOARCH}
 	cases := []struct {
-		name string
-		peer bool
-		fn   func(context.Context, *rig, Options) (CaseResult, error)
+		name      string
+		peer      bool
+		transport string
+		fn        func(context.Context, *rig, Options) (CaseResult, error)
 	}{
-		{"app-app-file", false, caseAppAppFile},
-		{"app-app-folder", false, caseAppAppFolder},
-		{"app-cli", true, caseAppCLI},
-		{"cli-app", true, caseCLIApp},
-		{"cancel", false, caseCancel},
+		{"app-app-file", false, "", caseAppAppFile},
+		{"app-app-folder", false, "", caseAppAppFolder},
+		{"app-app-tcp", false, "tcp", laneCase("tcp")},
+		{"app-app-webrtc", false, "webrtc", laneCase("webrtc")},
+		{"app-cli", true, "", caseAppCLI},
+		{"cli-app", true, "", caseCLIApp},
+		{"cancel", false, "", caseCancel},
 	}
 	for _, c := range cases {
 		if c.peer && o.Peer == "" {
@@ -178,7 +182,7 @@ func Run(ctx context.Context, o Options) Report {
 			continue
 		}
 		start := time.Now()
-		r, err := newRig(o)
+		r, err := newRig(o, c.transport)
 		var res CaseResult
 		if err == nil {
 			res, err = c.fn(ctx, r, o)

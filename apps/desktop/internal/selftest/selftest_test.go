@@ -66,8 +66,9 @@ func TestRunAppAppCases(t *testing.T) {
 	byName := map[string]CaseResult{}
 	for _, c := range rep.Cases {
 		byName[c.Name] = c
+		t.Logf("%s ok=%v ms=%d method=%s relayed=%v err=%s", c.Name, c.OK, c.Ms, c.Method, c.Relayed, c.Error)
 	}
-	for _, name := range []string{"app-app-file", "app-app-folder", "cancel"} {
+	for _, name := range []string{"app-app-file", "app-app-folder", "app-app-tcp", "cancel"} {
 		if c := byName[name]; !c.OK || c.Skipped {
 			t.Errorf("%s: %+v", name, c)
 		}
@@ -76,6 +77,17 @@ func TestRunAppAppCases(t *testing.T) {
 		if c := byName[name]; !c.Skipped {
 			t.Errorf("%s should be skipped without --peer: %+v", name, c)
 		}
+	}
+	if byName["app-app-tcp"].Method != "tcp" {
+		t.Errorf("tcp lane case used %q", byName["app-app-tcp"].Method)
+	}
+	// WebRTC needs working ICE between the two peers, which some development
+	// machines (VPNs, local-network privacy prompts) do not give; CI does. A
+	// success must still have used the forced lane.
+	if c := byName["app-app-webrtc"]; c.OK && c.Method != "webrtc" {
+		t.Errorf("webrtc lane case used %q", c.Method)
+	} else if !c.OK {
+		t.Logf("webrtc lane unavailable here: %s", c.Error)
 	}
 	if byName["app-app-file"].Bytes != 1<<20 {
 		t.Errorf("bytes = %d", byName["app-app-file"].Bytes)
