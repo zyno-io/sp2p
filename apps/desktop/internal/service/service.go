@@ -42,11 +42,16 @@ type linkEntry struct {
 }
 
 type transferEntry struct {
-	st         TransferState
-	h          handle
-	ready      chan struct{} // closed once the handle is set or Start failed
-	final      chan struct{} // closed once the entry is final
-	isFinal    bool
+	st        TransferState
+	h         handle
+	ready     chan struct{} // closed once the handle is set or Start failed
+	final     chan struct{} // closed once the entry is final
+	isFinal   bool
+	cancelReq bool // a Cancel that arrived before Start returned; applied by attach
+	// trusted is true when the transfer runs against the app's default server
+	// (sends always; receives only for default-server links). Only such
+	// transfers may report an update.
+	trusted    bool
 	linkID     string // receive: the link this came from
 	sessionID  string
 	items      int
@@ -72,7 +77,7 @@ type Service struct {
 	links     map[string]*linkEntry
 	transfers map[string]*transferEntry
 	closed    bool
-	update    string // newest server version reported by any transfer, or ""
+	update    string // highest valid version reported by a default-server transfer, or ""
 	readySeen bool
 	out       []outItem
 	emitMu    sync.Mutex
@@ -510,7 +515,7 @@ func (s *Service) AcceptLink(linkID string, previewRev int64) AcceptResult {
 		approved = e.preview // the exact object the UI rendered
 	}
 	t := &transferEntry{
-		ready: make(chan struct{}), final: make(chan struct{}), linkID: linkID, sessionID: e.st.SessionID,
+		ready: make(chan struct{}), final: make(chan struct{}), linkID: linkID, sessionID: e.st.SessionID, trusted: e.st.DefaultServer,
 		st: TransferState{
 			ID: s.newIDLocked("t"), Seq: s.nextSeqLocked(), Kind: KindReceive, Status: StatusConnecting,
 			Name: e.st.Name, Size: e.st.Size, IsFolder: e.st.IsFolder, FileCount: e.st.FileCount,
@@ -549,7 +554,7 @@ func (s *Service) SendPaths(paths []string, src Source) (string, error) {
 		return "", errors.New(CodeInvalidState)
 	}
 	t := &transferEntry{
-		ready: make(chan struct{}), final: make(chan struct{}), items: len(paths),
+		ready: make(chan struct{}), final: make(chan struct{}), items: len(paths), trusted: true,
 		st: TransferState{
 			ID: s.newIDLocked("t"), Seq: s.nextSeqLocked(), Kind: KindSend, Status: StatusPreparing,
 			Name: name, Size: size, IsFolder: isFolder, FileCount: int64(len(paths)), StartedMs: s.nowMs(),
@@ -595,8 +600,12 @@ func (s *Service) attach(t *transferEntry, h handle, err error) {
 		return
 	}
 	t.h = h
+	cancel := t.cancelReq
 	close(t.ready)
 	s.mu.Unlock()
+	if cancel {
+		h.Cancel()
+	}
 }
 
 // finishLocked puts an entry into its final state. It is the only place
@@ -646,8 +655,8 @@ func (s *Service) waitHandle(t *transferEntry) handle {
 }
 
 // Cancel stops a transfer (for a send waiting for a receiver, "Stop
-// sharing"). The core's Start returns at once, so waiting for the handle is
-// brief; the core then stops even a large folder walk.
+// sharing"). A cancel that arrives before Start returns is stored and applied
+// as soon as the handle is set, so it is never lost.
 func (s *Service) Cancel(id string) {
 	s.mu.Lock()
 	t := s.transfers[id]
@@ -655,8 +664,10 @@ func (s *Service) Cancel(id string) {
 		s.mu.Unlock()
 		return
 	}
+	t.cancelReq = true
+	h := t.h
 	s.mu.Unlock()
-	if h := s.waitHandle(t); h != nil {
+	if h != nil {
 		h.Cancel()
 	}
 }
@@ -855,19 +866,28 @@ func (l *listener) OnVerifyCode(code string) {
 }
 
 func (l *listener) OnConnection(method, state string, relayed bool, detail string) {
-	if state != "connected" || (method != "tcp" && method != "webrtc") {
+	// Only "selected" is authoritative; "connected" is per-method progress and
+	// a losing method can report it after the winner is chosen.
+	if state != "selected" || (method != "tcp" && method != "webrtc") {
 		return
 	}
 	l.update(func(t *transferEntry) { t.st.Method, t.st.Relayed = method, relayed })
 }
 
-// OnUpdateAvailable remembers the newest version the server reported. The
-// snapshot exposes it; there is no banner yet.
+// OnUpdateAvailable remembers the highest version reported. Only transfers
+// against the app's default server count (a link to another server must not
+// be able to plant an update notice), and the value must be a real version.
+// The snapshot exposes it; there is no banner yet.
 func (l *listener) OnUpdateAvailable(latestVersion string) {
 	s := l.s
 	s.mu.Lock()
-	s.update = latestVersion
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if !l.e.trusted || !appcore.IsNewerVersion("0.0.0", latestVersion) {
+		return
+	}
+	if s.update == "" || appcore.IsNewerVersion(s.update, latestVersion) {
+		s.update = latestVersion
+	}
 }
 
 func (l *listener) OnMetadata(name string, size int64, isFolder bool, fileCount int64) {

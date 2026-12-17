@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -82,12 +83,18 @@ func TestRunAppAppCases(t *testing.T) {
 		t.Errorf("tcp lane case used %q", byName["app-app-tcp"].Method)
 	}
 	// WebRTC needs working ICE between the two peers, which some development
-	// machines (VPNs, local-network privacy prompts) do not give; CI does. A
-	// success must still have used the forced lane.
-	if c := byName["app-app-webrtc"]; c.OK && c.Method != "webrtc" {
-		t.Errorf("webrtc lane case used %q", c.Method)
-	} else if !c.OK {
-		t.Logf("webrtc lane unavailable here: %s", c.Error)
+	// machines (VPNs, local-network privacy prompts) do not give; CI does, so
+	// there it is strict. A success must always have used the forced lane.
+	rtc, found := byName["app-app-webrtc"]
+	switch {
+	case !found:
+		t.Error("app-app-webrtc case missing from the report")
+	case rtc.OK && rtc.Method != "webrtc":
+		t.Errorf("webrtc lane case used %q", rtc.Method)
+	case !rtc.OK && os.Getenv("CI") != "":
+		t.Errorf("webrtc lane case failed on CI: %s", rtc.Error)
+	case !rtc.OK:
+		t.Logf("webrtc lane unavailable here (not CI): %s", rtc.Error)
 	}
 	if byName["app-app-file"].Bytes != 1<<20 {
 		t.Errorf("bytes = %d", byName["app-app-file"].Bytes)

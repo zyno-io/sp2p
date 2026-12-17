@@ -89,7 +89,7 @@ export interface Snapshot {
     "rev": number;
 
     /**
-     * newest version the server reported, or ""
+     * highest version a default-server transfer reported, or ""
      */
     "updateAvailable": string;
     "links": LinkState[] | null;

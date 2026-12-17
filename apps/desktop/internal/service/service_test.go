@@ -91,7 +91,7 @@ func TestCallbackBeforeStartReturns(t *testing.T) {
 	}
 }
 
-func TestCancelWaitsForTheHandleAndAppliesIt(t *testing.T) {
+func TestCancelDuringSlowStartIsStoredAndApplied(t *testing.T) {
 	h := newHarness(t)
 	release := make(chan struct{})
 	h.core.onSend = func(p sendParams, ls appcore.Listener) (handle, error) {
@@ -105,8 +105,7 @@ func TestCancelWaitsForTheHandleAndAppliesIt(t *testing.T) {
 	}()
 	h.eventually("send entry", func() bool { return len(h.s.snapshot().Transfers) == 1 })
 	id := h.s.snapshot().Transfers[0].ID
-	go h.s.Cancel(id)
-	time.Sleep(20 * time.Millisecond)
+	h.s.Cancel(id) // returns at once; applied when Start returns
 	close(release)
 	<-done
 	h.eventually("cancel applied", func() bool {
@@ -450,20 +449,29 @@ func TestStatusFollowsEventsNotPhases(t *testing.T) {
 	if tr, _ = h.transfer(tid); tr.Method != "" {
 		t.Fatalf("method set before connected: %q", tr.Method)
 	}
+	// "connected" is per-method progress and does not decide the route.
 	fh.ls.OnConnection("webrtc", "connected", true, "WebRTC")
-	if tr, _ = h.transfer(tid); tr.Method != "webrtc" || !tr.Relayed {
-		t.Fatalf("method = %q relayed = %v", tr.Method, tr.Relayed)
+	if tr, _ = h.transfer(tid); tr.Method != "" || tr.Relayed {
+		t.Fatalf("connected set the route: %q relayed = %v", tr.Method, tr.Relayed)
 	}
-	fh.ls.OnConnection("tcp", "connected", false, "Direct TCP")
+	fh.ls.OnConnection("tcp", "selected", false, "")
+	fh.ls.OnConnection("webrtc", "connected", true, "WebRTC") // a loser, late
 	if tr, _ = h.transfer(tid); tr.Method != "tcp" || tr.Relayed {
 		t.Fatalf("method = %q relayed = %v", tr.Method, tr.Relayed)
 	}
-	fh.ls.OnConnection("udp", "connected", true, "")
-	if tr, _ = h.transfer(tid); tr.Method != "tcp" {
+	fh.ls.OnConnection("webrtc", "selected", true, "")
+	if tr, _ = h.transfer(tid); tr.Method != "webrtc" || !tr.Relayed {
+		t.Fatalf("method = %q relayed = %v", tr.Method, tr.Relayed)
+	}
+	fh.ls.OnConnection("udp", "selected", true, "")
+	if tr, _ = h.transfer(tid); tr.Method != "webrtc" {
 		t.Fatalf("unknown method token accepted: %q", tr.Method)
 	}
-	fh.ls.OnUpdateAvailable("9.9.9")
-	if got := h.s.snapshot().UpdateAvailable; got != "9.9.9" {
+	fh.ls.OnUpdateAvailable("1.2.0")
+	fh.ls.OnUpdateAvailable("1.10.0")
+	fh.ls.OnUpdateAvailable("1.9.0") // older: keeps the maximum
+	fh.ls.OnUpdateAvailable("not a version")
+	if got := h.s.snapshot().UpdateAvailable; got != "1.10.0" {
 		t.Fatalf("snapshot update = %q", got)
 	}
 	fh.ls.OnProgress(1, 10)
@@ -596,5 +604,24 @@ func TestDeclineCancelsTheInFlightPreview(t *testing.T) {
 	h.eventually("fetch cancelled", func() bool { return h.core.cancelN.Load() == 1 })
 	if len(h.s.snapshot().Links) != 0 {
 		t.Fatal("declined link still listed")
+	}
+}
+
+func TestUpdateNoticeIgnoredFromOtherServers(t *testing.T) {
+	h := newHarness(t)
+	res := h.s.OpenLink("https://evil.example/r#"+testCode, SrcPaste)
+	var l LinkState
+	h.eventually("hostile link ready", func() bool {
+		var ok bool
+		l, ok = h.link(res.LinkID)
+		return ok && l.Status == LinkReady
+	})
+	if l.DefaultServer {
+		t.Fatal("test needs a non-default server link")
+	}
+	_, fh := h.accept(l)
+	fh.ls.OnUpdateAvailable("99.0.0")
+	if got := h.s.snapshot().UpdateAvailable; got != "" {
+		t.Fatalf("a non-default server planted update %q", got)
 	}
 }

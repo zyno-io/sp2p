@@ -144,7 +144,7 @@ type StateEvent struct {
 // Snapshot is the whole state at Rev.
 type Snapshot struct {
 	Rev             int64           `json:"rev"`
-	UpdateAvailable string          `json:"updateAvailable"` // newest version the server reported, or ""
+	UpdateAvailable string          `json:"updateAvailable"` // highest version a default-server transfer reported, or ""
 	Links           []LinkState     `json:"links"`
 	Transfers       []TransferState `json:"transfers"`
 }
