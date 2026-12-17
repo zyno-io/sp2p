@@ -43,5 +43,5 @@ require (
 // asymmetric nomination forever (WebKit on multi-homed macOS loses lanes).
 // Upstream: https://github.com/pion/ice/pull/1021 (ice v5). Remove once the pion/webrtc
 // version we use includes that fix.
-// Keep in sync with scripts/apps/bind/go.mod (CI checks the two match).
+// Keep in sync with scripts/apps/bind/go.mod and apps/desktop/go.mod (CI checks they match).
 replace github.com/pion/ice/v4 => github.com/zynoconsulting/ice/v4 v4.4.5-0.20261001013836-36c12019e993

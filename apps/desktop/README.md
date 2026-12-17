@@ -1,0 +1,96 @@
+# SP2P desktop (Wails v3)
+
+The SP2P desktop app: a thin Wails v3.1.0 shell around the in-process
+[`appcore`](../../appcore/README.md). Status: spike S1 (grows into the Phase 2
+MVP). macOS minimum is 13 (forced by Go 1.27's linker). Names: display
+"SP2P", bundle ID `io.zyno.sp2p`, executable `sp2p-desktop`, Windows
+installer `sp2p-desktop_windows_amd64.exe`.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `internal/service` | App logic, no UI toolkit. Bound to JS only through the `UI` facade. Tested with `-race` on Linux. |
+| `internal/platform` | Downloads dir, free space, reveal in Finder/Explorer. |
+| `internal/selftest` | `--selftest`: real transfers through the service in the shipped binary. |
+| `main.go`, `native.go`, `intake_*.go`, `report.go` | The shell: window, single instance, OS intents, pickers, clipboard, test report. |
+| `frontend/` | Vanilla TS + esbuild. A pure view of the service state. Generated `bindings/` are committed. |
+| `build/` | Hand-owned platform assets (Info.plist, entitlements, NSIS script, icons). |
+| `scripts/` | `build-macos.sh`, `build-windows.ps1`, `selftest.sh`, and `ci/` helpers. |
+
+The module imports only `appcore` from this repo (non-test code); CI checks it
+(`scripts/apps/check-modules.sh apps/desktop`). Only `_test.go` files may import
+`internal/server`.
+
+**Never run `wails3 update build-assets`.** It regenerates the Info.plist (doc
+types, usage strings, minimum 13.0) and the NSIS script (the template writes the
+`sp2p://` command *unquoted*) and would overwrite them. CI asserts the plist keys
+and the exact quoted registry command. The Wails Taskfile and `wake` are not
+used; the scripts mirror the commands we need.
+
+## Dev loop
+
+```bash
+cd apps/desktop
+(cd frontend && npm ci && npm run build)          # embedded by //go:embed
+go test -race -count=1 ./internal/...             # service layer
+go tool wails3 generate bindings -ts -i -d frontend/bindings ./   # macOS (cgo); commit the result
+scripts/build-macos.sh 0.1.0-dev                  # bin/SP2P.app (universal, ad-hoc hardened runtime)
+scripts/ci/verify-macos-bundle.sh bin/SP2P.app
+scripts/selftest.sh                               # selftest vs a local server and the CLI
+```
+
+`npm run build:fake` builds `dist-fake/`, which renders fixed states from
+`?state=<name>` with no backend; `npx playwright test` screenshots them to
+`frontend/test-results/screenshots/{light,dark}/`.
+
+Windows compile check from a Mac:
+`GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags production .`
+(Windows builds are CGO-free; macOS builds need CGO for WebKit.)
+
+## Behavior
+
+- Window close quits on both OSes. Shutdown cancels transfers and waits up to 3 s so senders get `close{cancel}` out.
+- File intents (Open With, Dock, Send To, drop, picker) start sharing immediately; link intents always go preview, then Accept. Receive codes never reach JS: links are opaque IDs, and Paste/Copy/Reveal go by ID.
+- Single instance (`io.zyno.sp2p`): a second launch forwards its argv and exits. macOS delivers files and URLs as Apple Events (files arrive once per file and are coalesced: 300 ms quiet, 2 s max). Windows delivers both as argv.
+- Server: env `SP2P_SERVER`, else `https://sp2p.io`.
+- Argument rules (all OS input is untrusted): flags come only from the process's own `argv[1]` when it starts with `--`; if `argv[1]` starts with `sp2p:` only it is used; at most 8 links and 10 000 paths per batch and 32 open links.
+
+## Test hooks
+
+`SP2P_DESKTOP_TEST_REPORT=<file>` appends one JSON line per event (mode 0600,
+write errors ignored). Every line has `event` and `pid`. Events: `start`
+(`version`, `argCount`), `frontend_ready`, `intent` (`source`, `links`,
+`files`), `link` (`sessionId`, `host`, `status`, `errorCode`), `send` (`id`,
+`status`, `items`, `sessionId`), `transfer` (`id`, `kind`, `status`,
+`errorCode`). It carries session IDs, counts and statuses only: never codes,
+URLs or paths. The leak test checks this.
+
+`--selftest --server URL [--peer sp2p] [--report FILE] [--size 8MiB] [--timeout 5m]`
+needs an external `sp2p-server` (it never starts one) and exits 0 when every
+case passed. Most cases use auto transport (TCP and WebRTC race); `app-app-tcp` and `app-app-webrtc` force a lane and require it to carry the transfer. The report lists the method and whether the route was relayed.
+
+## Signing (S1 vs Phase 2b)
+
+S1 builds an ad-hoc signed bundle with the hardened runtime and an empty
+entitlements file (non-sandboxed), and an unsigned Windows exe and installer;
+CI asserts exactly that. Developer ID signing, notarization, the DMG, Azure
+signing, MSIX and updates are Phase 2b.
+
+## appcore friction (S1)
+
+Format: symptom; where; shell workaround; proposed fix; owner/status.
+
+- **F1** (FIXED) No stable method tokens or relay flag. `conn.MethodStatus.Method` is a display string (`"Direct TCP"`, `"TCP"`, `"WebRTC"`) and a WebRTC "connected" never says relay. Where: `internal/conn/webrtc.go:296`, `appcore/transfer.go` `OnConnection`. Workaround: map the strings to `tcp`/`webrtc`; relay is not shown. Fix: report a relay flag and stable tokens from `internal/conn` status. Allowed (tiny non-wire plumbing); not done in S1. **Status: Fixed in appcore `9a3dbdf` (stable `tcp`/`webrtc` tokens and a relay flag; relay is read from the selected ICE candidate pair at connect time) and adopted in the service/UI in `4eff21a`.**
+- **F2** (FIXED) Receive phases are non-linear: `transferring` fires before `awaiting_approval`, and `awaiting_approval` fires even when auto-approved. Where: `internal/flow/receive.go:409,474`. Workaround: status comes from events (`OnApprovalNeeded`, `OnProgress`), never from `OnPhase`. Fix: README note (allowed), ideally a real approval-only signal. Flagged for a README note. **Status: Fixed (documented) in `1a4ad3a`: appcore README says phases are non-linear and the UI must use events.**
+- **F3** (FIXED) `sp2p://` to a loopback host maps to https, so a local test server cannot be previewed through the URL scheme. Where: `internal/link/link.go:153`. Workaround: launch tests assert delivery and parse only (preview fails with `network`); the selftest covers transfers with http links. Fix: http for loopback `sp2p://`? Not allowed (link semantics): flagged for Codex. **Status: Fixed in `55ebad1`: a loopback `sp2p://` host maps to http, so the launch tests now assert a successful preview (`c3d0a44`).**
+- **F4** (FIXED) `FetchPreview` cannot be cancelled (fixed 20 s). Where: `appcore/appcore.go:138`. Workaround: a generation counter drops late results for declined, retried or evicted links. Fix: a cancellable variant. Allowed (additive); not done. **Status: Fixed in appcore `cdf9d97` (`NewPreviewFetch` with `Cancel`); the service cancels on decline, dismissal, retry and shutdown and keeps the generation counter as a guard (`4eff21a`).**
+- **F5** (FIXED) `StartSend` runs `prepare` synchronously and cannot be cancelled during a large folder walk. Where: `appcore/send.go:78`. Workaround: Start runs outside the service lock; a Cancel is stored and applied when the handle is set. Fix: async prepare with a cancellable context. Allowed (glue); not done. **Status: Fixed in appcore `56736cd` (`StartSend` returns at once; prepare runs on the transfer and honors `Cancel`); the stored-cancel workaround is gone (`4eff21a`).**
+- **F6** No link expiry through `Listener`. Blocks the MVP expiry display. Where: `appcore/transfer.go` (`Listener`). Fix: additive `OnExpiry` once Phase 0b ships. Allowed; not done.
+- **F7** (FIXED) `OnUpdateAvailable` is dropped. Where: `appcore/transfer.go:243`. Needed for the Phase 2b update banner. Fix: additive listener call. Allowed; not done. **Status: Fixed in appcore `9a3dbdf` (`OnUpdateAvailable`); the service stores the newest version in the snapshot (`4eff21a`), with no banner yet.**
+- **F8** Streaming senders need `MaxBytes > 0`, so the app must pick a limit. Where: `appcore/receive.go:179`. Workaround: `min(free space - 256 MiB, 1 TiB)`, 64 GiB if free space is unknown, at least 1. Fix: none needed; documented.
+- **F9** Messages are raw Go errors (for example a `fetch preview:` prefix) and `invalid_request` messages come from lower layers. Workaround: code-mapped copy; the core message is only a secondary line set with `textContent`, and never shown for `invalid_link`. Fix: stable, user-safe messages. Allowed (glue).
+- **F10** (FIXED) `Options.transport` is unexported, so the selftest cannot force the tcp or webrtc lanes. Fix: an additive exported option. Allowed; not done. **Status: Fixed in appcore `cdf9d97` (`Options.SetTransport`); the selftest has `app-app-tcp` and `app-app-webrtc` lane cases (`641bccf`).**
+- **F11** There is no shell-usable test server; `_test.go` files import `internal/server` (acceptable). Maybe `appcore/apptest` later.
+- **F12** (Wails, not appcore) The webview can forge a file drop and read the clipboard through Wails' own runtime (`WindowFilesDropped` is posted from JS; `Clipboard.Text()` is exposed), so "page script cannot make the app send a path" holds only while no script runs in the webview (CSP, textContent rendering). Workaround: none in S1. Fix: a native confirmation before drop-initiated sends (Phase 2). Flagged.
+- **F13** (CI, macOS) On the GitHub macOS runner, `NSWorkspace.urlsForApplications(toOpen:)` never lists the app for a plain file, even with `public.item` and `public.data` in `LSItemContentTypes`, so the "Install and register" plain-file handler check is a `::warning::`, not a failure. The folder and `sp2p://` handler checks stay strict, and the launch tests still open files through the app. Fix: confirm on a real Mac (Finder → Open With) in the G5 manual check, then either restore the strict check or document the runner limitation.

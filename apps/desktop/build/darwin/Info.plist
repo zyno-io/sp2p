@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleName</key>
+    <string>SP2P</string>
+    <key>CFBundleDisplayName</key>
+    <string>SP2P</string>
+    <key>CFBundleExecutable</key>
+    <string>sp2p-desktop</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.zyno.sp2p</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleGetInfoString</key>
+    <string>https://sp2p.io</string>
+    <key>CFBundleIconFile</key>
+    <string>icons</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>SPDX-License-Identifier: MIT</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>io.zyno.sp2p</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>sp2p</string>
+            </array>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Any item</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.item</string>
+                <string>public.data</string>
+                <string>public.folder</string>
+            </array>
+        </dict>
+    </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>SP2P connects directly to the other device on your local network to transfer files faster.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>SP2P saves the files you receive to your Downloads folder.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>SP2P reads files from your Desktop when you choose to send them, and saves received files there if you pick it.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>SP2P reads files from your Documents folder when you choose to send them, and saves received files there if you pick it.</string>
+</dict>
+</plist>

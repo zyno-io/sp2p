@@ -1,0 +1,525 @@
+name: Apps desktop
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/desktop/**"
+      - "appcore/**"
+      - "internal/**"
+      - "cmd/**"
+      - "go.mod"
+      - "go.sum"
+      - "web/style.css"
+      - "scripts/apps/**"
+      - ".github/workflows/apps-desktop.yml"
+  pull_request:
+    paths:
+      - "apps/desktop/**"
+      - "appcore/**"
+      - "internal/**"
+      - "cmd/**"
+      - "go.mod"
+      - "go.sum"
+      - "web/style.css"
+      - "scripts/apps/**"
+      - ".github/workflows/apps-desktop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Wails-free service layer: Linux, with the race detector.
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Module checks (replace parity, go directive, tidy, import rules)
+        run: scripts/apps/check-modules.sh apps/desktop
+      - name: go vet (service and platform packages)
+        working-directory: apps/desktop
+        run: go vet ./internal/...
+      - name: go test -race (service and platform packages)
+        working-directory: apps/desktop
+        run: go test -race -count=1 -timeout 10m ./internal/...
+      - name: Test appcore against the desktop module's dependency graph
+        working-directory: apps/desktop
+        run: go test -count=1 github.com/zyno-io/sp2p/appcore
+
+  # Typecheck, build and the fake-state screenshots (no Wails runtime).
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/desktop/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.x
+          check-latest: true
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            apps/desktop/frontend/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - run: npm run build:fake
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+      - name: Upload screenshots
+        id: shots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots-desktop-frontend
+          path: apps/desktop/frontend/test-results/screenshots
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Screenshot summary
+        if: always()
+        env:
+          ARTIFACT_URL: ${{ steps.shots.outputs.artifact-url }}
+        run: node tests/summary.mjs
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.x
+          check-latest: true
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            apps/desktop/frontend/package-lock.json
+      - name: Set the version
+        run: echo "VERSION=0.1.0-ci.${GITHUB_SHA::8}" >> "$GITHUB_ENV"
+      - name: Fixtures (web, sp2p CLI, sp2p-server)
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          CGO_ENABLED=0 go build -o bin/sp2p ./cmd/sp2p
+          CGO_ENABLED=0 go build -o bin/sp2p-server ./cmd/sp2p-server
+      - name: Frontend build
+        working-directory: apps/desktop/frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Bindings are current
+        working-directory: apps/desktop
+        run: |
+          go tool wails3 generate bindings -ts -i -d frontend/bindings ./
+          git diff --exit-code -- frontend/bindings
+          if [ -n "$(git status --porcelain -- frontend/bindings)" ]; then
+            echo "generated bindings differ from the committed ones (new or changed files)" >&2
+            git status --porcelain -- frontend/bindings >&2
+            exit 1
+          fi
+      - name: go vet and go test
+        working-directory: apps/desktop
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+      - name: Build the universal app
+        working-directory: apps/desktop
+        run: scripts/build-macos.sh "$VERSION"
+      - name: Verify the bundle
+        working-directory: apps/desktop
+        run: scripts/ci/verify-macos-bundle.sh bin/SP2P.app
+      - name: Start sp2p-server
+        run: |
+          PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+          SERVER_URL="http://127.0.0.1:$PORT"
+          mkdir -p "$RUNNER_TEMP/srv"
+          nohup bin/sp2p-server -addr "127.0.0.1:$PORT" -base-url "$SERVER_URL" -config-dir "$RUNNER_TEMP/srv" \
+            >"$RUNNER_TEMP/server.log" 2>&1 &
+          echo "SERVER_PID=$!" >> "$GITHUB_ENV"
+          echo "SERVER_URL=$SERVER_URL" >> "$GITHUB_ENV"
+          for _ in $(seq 1 150); do
+            if curl -fsS "$SERVER_URL/health" >/dev/null 2>&1; then
+              echo "sp2p-server is healthy on port $PORT"
+              exit 0
+            fi
+            sleep 0.2
+          done
+          echo "sp2p-server did not become healthy" >&2
+          cat "$RUNNER_TEMP/server.log" >&2
+          exit 1
+      - name: Selftest (arm64)
+        timeout-minutes: 10
+        working-directory: apps/desktop
+        run: |
+          bin/SP2P.app/Contents/MacOS/sp2p-desktop --selftest \
+            --server "$SERVER_URL" --peer "$GITHUB_WORKSPACE/bin/sp2p" \
+            --report "$RUNNER_TEMP/selftest-arm64.json"
+      - name: Selftest (x86_64 under Rosetta)
+        timeout-minutes: 10
+        working-directory: apps/desktop
+        run: |
+          arch -x86_64 bin/SP2P.app/Contents/MacOS/sp2p-desktop --selftest \
+            --server "$SERVER_URL" --peer "$GITHUB_WORKSPACE/bin/sp2p" \
+            --report "$RUNNER_TEMP/selftest-x86_64.json"
+      - name: Install and register the app
+        run: |
+          LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          BUILT="$GITHUB_WORKSPACE/apps/desktop/bin/SP2P.app"
+          INSTALLED="$HOME/Applications/SP2P.app"
+          mkdir -p "$HOME/Applications"
+          rm -rf "$INSTALLED"
+          ditto "$BUILT" "$INSTALLED"
+          "$LSREGISTER" -u "$BUILT" || true
+          "$LSREGISTER" -f -R -trusted "$INSTALLED"
+          swiftc -O apps/desktop/scripts/ci/mac-helper.swift -o "$RUNNER_TEMP/mac-helper"
+          echo "INSTALLED_APP=$INSTALLED" >> "$GITHUB_ENV"
+          echo "HELPER=$RUNNER_TEMP/mac-helper" >> "$GITHUB_ENV"
+
+          handler="$("$RUNNER_TEMP/mac-helper" url-handler sp2p://x)"
+          echo "sp2p:// handler: $handler"
+          if [ "$handler" != "$INSTALLED" ]; then
+            echo "the sp2p:// handler is not the installed app" >&2
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/handlers/dir"
+          echo hello > "$RUNNER_TEMP/handlers/file.sp2ptest"
+          openers="$("$RUNNER_TEMP/mac-helper" file-handlers "$RUNNER_TEMP/handlers/file.sp2ptest" "$RUNNER_TEMP/handlers/dir")"
+          echo "$openers"
+          if ! grep -Fxq "dir: $INSTALLED" <<<"$openers"; then
+            echo "the installed app is not offered for a folder" >&2
+            exit 1
+          fi
+          # The runner's LaunchServices does not list the app for plain files
+          # (NSWorkspace.urlsForApplications) even with public.item/public.data
+          # declared; the launch tests below still open files through the app.
+          if ! grep -Fxq "file: $INSTALLED" <<<"$openers"; then
+            echo "::warning::LaunchServices does not offer the installed app for a plain file on this runner"
+          fi
+      - name: Launch tests (G2, G3, G4)
+        timeout-minutes: 15
+        env:
+          APP: ${{ env.INSTALLED_APP }}
+          CLI: ${{ github.workspace }}/bin/sp2p
+          WORK: ${{ runner.temp }}/launch
+          SHOTS_DIR: ${{ github.workspace }}/apps/desktop/native-screenshots/macos
+        run: apps/desktop/scripts/ci/macos-launch-tests.sh
+      - name: Upload screenshots
+        id: shots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots-desktop-macos
+          path: apps/desktop/native-screenshots/macos
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Summary
+        if: always()
+        env:
+          ARTIFACT_URL: ${{ steps.shots.outputs.artifact-url }}
+        run: |
+          apps/desktop/scripts/ci/screenshot-summary.sh "macOS native screenshots" \
+            apps/desktop/native-screenshots/macos \
+            01-idle 02-receive-url-cold 03-send-open-with 04-cards 05-dark
+          for report in "$RUNNER_TEMP"/selftest-*.json; do
+            [ -f "$report" ] || continue
+            {
+              echo "### Selftest ($(basename "$report" .json | sed 's/^selftest-//'))"
+              echo
+              echo "| Case | Result | Time | Method |"
+              echo "|---|---|---|---|"
+              jq -r '.cases[] | "| \(.name) | \(if .ok then "✓" else "✗" end) | \(.ms) ms | \(.method // "") |"' "$report"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Package the unsigned app
+        run: ditto -c -k --keepParent apps/desktop/bin/SP2P.app "$RUNNER_TEMP/sp2p-desktop_darwin_universal.zip"
+      - name: Upload the unsigned app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sp2p-desktop_darwin_universal
+          path: ${{ runner.temp }}/sp2p-desktop_darwin_universal.zip
+          retention-days: 7
+          if-no-files-found: error
+      - name: Reports on failure (session IDs and statuses only)
+        if: failure()
+        run: |
+          for f in "$RUNNER_TEMP"/selftest-*.json "$RUNNER_TEMP"/launch/launch.jsonl; do
+            [ -f "$f" ] || continue
+            echo "--- $f"
+            cat "$f"
+          done
+          echo "--- server log (tail; the server never sees the fragment, so no seeds)"
+          tail -n 60 "$RUNNER_TEMP/server.log" || true
+      - name: Stop sp2p-server
+        if: always()
+        run: |
+          if [ -n "${SERVER_PID:-}" ]; then
+            kill "$SERVER_PID" 2>/dev/null || true
+          fi
+          launchctl unsetenv SP2P_SERVER || true
+          launchctl unsetenv SP2P_DESKTOP_TEST_REPORT || true
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    env:
+      # The Windows desktop build is CGO-free (and so has no -race below).
+      CGO_ENABLED: "0"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # Before checkout, as in ci.yml: keep the git index's LF line endings.
+      - name: Disable git's CRLF conversion
+        run: git config --global core.autocrlf false
+      - name: Disable Windows Defender real-time scanning (best-effort; speeds up build/test I/O)
+        continue-on-error: true
+        run: |
+          try {
+            Write-Host "DisableRealtimeMonitoring before: $((Get-MpPreference).DisableRealtimeMonitoring)"
+            Set-MpPreference -DisableRealtimeMonitoring $true
+            Write-Host "DisableRealtimeMonitoring after: $((Get-MpPreference).DisableRealtimeMonitoring)"
+          } catch {
+            Write-Warning "Could not toggle Defender real-time monitoring: $_"
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.x
+          check-latest: true
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            apps/desktop/frontend/package-lock.json
+      - name: Set the version
+        run: |
+          "VERSION=0.1.0-ci.$($env:GITHUB_SHA.Substring(0, 8))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Fixtures (web, sp2p CLI, sp2p-server)
+        run: |
+          npm --prefix web ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix web run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -o bin/sp2p.exe ./cmd/sp2p
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -o bin/sp2p-server.exe ./cmd/sp2p-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Frontend build
+        working-directory: apps/desktop/frontend
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: go vet and go test
+        working-directory: apps/desktop
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # NSIS is not on the image.
+      - name: Install NSIS
+        run: |
+          choco install nsis --version 3.13.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
+          $nsis | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $nsis 'makensis.exe') /VERSION
+      - name: Build the exe and installer
+        working-directory: apps/desktop
+        run: scripts/build-windows.ps1 -Version $env:VERSION -SkipFrontend
+      - name: Verify the PE and installer
+        working-directory: apps/desktop
+        run: |
+          $exe = (Resolve-Path bin\sp2p-desktop.exe).Path
+          $installer = (Resolve-Path bin\sp2p-desktop_windows_amd64.exe).Path
+          $info = (Get-Item $exe).VersionInfo
+          Write-Host "ProductName=$($info.ProductName) FileVersion=$($info.FileVersion) CompanyName=$($info.CompanyName)"
+          if ($info.ProductName -ne 'SP2P') { throw "ProductName is '$($info.ProductName)', want SP2P" }
+          if ($info.FileVersion -notlike '0.1.0*') { throw "FileVersion is '$($info.FileVersion)', want 0.1.0*" }
+          # S1 is unsigned; Phase 2b makes these Valid.
+          foreach ($f in @($exe, $installer)) {
+            $sig = Get-AuthenticodeSignature $f
+            Write-Host "$(Split-Path $f -Leaf): $($sig.Status)"
+            if ($sig.Status -ne 'NotSigned') { throw "$f is unexpectedly signed ($($sig.Status))" }
+          }
+          # The manifest from the syso must be embedded in the exe.
+          $text = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($exe))
+          if (-not $text.Contains('requestedExecutionLevel')) { throw 'the application manifest is not embedded in the exe' }
+          Write-Host "exe SHA-256: $((Get-FileHash -Algorithm SHA256 $exe).Hash)"
+          Write-Host "installer size: $((Get-Item $installer).Length) bytes"
+      - name: WebView2 runtime
+        working-directory: apps/desktop
+        run: |
+          $guid = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$guid",
+            "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$guid"
+          )
+          $found = $keys | Where-Object { (Test-Path $_) -and (Get-ItemProperty $_).pv } | Select-Object -First 1
+          if ($found) {
+            Write-Host "WebView2 runtime already present ($found): $((Get-ItemProperty $found).pv)"
+          } else {
+            Write-Host 'WebView2 runtime missing; running the bootstrapper'
+            $setup = (Resolve-Path build\windows\nsis\MicrosoftEdgeWebview2Setup.exe).Path
+            $p = Start-Process -FilePath $setup -ArgumentList '/silent', '/install' -Wait -PassThru
+            Write-Host "bootstrapper exit code: $($p.ExitCode)"
+            if ($p.ExitCode -ne 0) { throw 'WebView2 bootstrapper failed' }
+          }
+      - name: Install (silent, per user)
+        id: install
+        working-directory: apps/desktop
+        run: |
+          $installer = (Resolve-Path bin\sp2p-desktop_windows_amd64.exe).Path
+          $p = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          $p.WaitForExit()
+          Write-Host "installer exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw 'installer failed' }
+          scripts\ci\verify-windows-install.ps1 -BuiltExe bin\sp2p-desktop.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Start sp2p-server
+        run: |
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $url = "http://127.0.0.1:$port"
+          $srv = Join-Path $env:RUNNER_TEMP 'srv'
+          New-Item -ItemType Directory -Force -Path $srv | Out-Null
+          # Start the server outside the step's job object (WMI), so it keeps
+          # running after this step ends: a plain Start-Process child was gone by
+          # the next step (connection refused on the selftest's first dial).
+          $exe = (Resolve-Path bin\sp2p-server.exe).Path
+          $log = Join-Path $env:RUNNER_TEMP 'server.log'
+          $cmdline = "cmd.exe /c `"`"$exe`" -addr 127.0.0.1:$port -base-url $url -config-dir `"$srv`" >`"$log`" 2>&1`""
+          $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdline }
+          if ($r.ReturnValue -ne 0) { throw "could not start sp2p-server (WMI return $($r.ReturnValue))" }
+          $p = [pscustomobject]@{ Id = $r.ProcessId }
+          "SERVER_PID=$($p.Id)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SERVER_URL=$url" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline) {
+            try {
+              if ((Invoke-WebRequest -UseBasicParsing -Uri "$url/health" -TimeoutSec 2).StatusCode -eq 200) {
+                Write-Host "sp2p-server is healthy on port $port"
+                return
+              }
+            } catch { }
+            Start-Sleep -Milliseconds 300
+          }
+          Get-Content (Join-Path $env:RUNNER_TEMP 'server.log') -ErrorAction SilentlyContinue
+          throw 'sp2p-server did not become healthy'
+      - name: Selftest (installed exe)
+        timeout-minutes: 10
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\SP2P\sp2p-desktop.exe'
+          if (-not (Get-NetTCPConnection -State Listen -LocalPort ([int]($env:SERVER_URL -replace '.*:')) -ErrorAction SilentlyContinue)) {
+            Write-Warning "nothing is listening on $env:SERVER_URL before the selftest"
+          }
+          $out = Join-Path $env:RUNNER_TEMP 'selftest.out'
+          $err = Join-Path $env:RUNNER_TEMP 'selftest.err'
+          $report = Join-Path $env:RUNNER_TEMP 'selftest-windows.json'
+          $cli = Join-Path $env:GITHUB_WORKSPACE 'bin\sp2p.exe'
+          $p = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow `
+            -ArgumentList @('--selftest', '--server', $env:SERVER_URL, '--peer', $cli, '--report', $report) `
+            -RedirectStandardOutput $out -RedirectStandardError $err
+          $p.WaitForExit()
+          Get-Content $out -ErrorAction SilentlyContinue
+          Get-Content $err -ErrorAction SilentlyContinue
+          Write-Host "selftest exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+      - name: Launch tests (G2, G3, G4)
+        timeout-minutes: 15
+        env:
+          SHOTS_DIR: ${{ github.workspace }}\apps\desktop\native-screenshots\windows
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\SP2P\sp2p-desktop.exe'
+          $cli = Join-Path $env:GITHUB_WORKSPACE 'bin\sp2p.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'launch'
+          apps\desktop\scripts\ci\windows-launch-tests.ps1 -Exe $exe -ServerUrl $env:SERVER_URL -Cli $cli -WorkDir $work
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Uninstall (silent)
+        if: always() && steps.install.outcome == 'success'
+        run: |
+          $inst = Join-Path $env:LOCALAPPDATA 'Programs\SP2P'
+          # _?= keeps the uninstaller in place so -Wait really waits; plain /S
+          # copies itself to %TEMP% and returns at once.
+          $p = Start-Process -FilePath (Join-Path $inst 'uninstall.exe') -ArgumentList '/S', "_?=$inst" -Wait -PassThru
+          $p.WaitForExit()
+          Write-Host "uninstaller exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw 'uninstaller failed' }
+          apps\desktop\scripts\ci\verify-windows-install.ps1 -Uninstalled
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload screenshots
+        id: shots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots-desktop-windows
+          path: apps/desktop/native-screenshots/windows
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Summary
+        if: always()
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.shots.outputs.artifact-url }}
+        run: |
+          apps/desktop/scripts/ci/screenshot-summary.sh "Windows native screenshots" \
+            apps/desktop/native-screenshots/windows \
+            01-idle 02-receive-url-cold 03-send-sendto 04-cards
+          report="$RUNNER_TEMP/selftest-windows.json"
+          if [ -f "$report" ]; then
+            {
+              echo "### Selftest (windows)"
+              echo
+              echo "| Case | Result | Time | Method |"
+              echo "|---|---|---|---|"
+              jq -r '.cases[] | "| \(.name) | \(if .ok then "✓" else "✗" end) | \(.ms) ms | \(.method // "") |"' "$report"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload the unsigned installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sp2p-desktop_windows_amd64
+          path: apps/desktop/bin/sp2p-desktop_windows_amd64.exe
+          retention-days: 7
+          if-no-files-found: error
+      - name: Reports on failure (session IDs and statuses only)
+        if: failure()
+        run: |
+          # The server never sees the fragment, so its logs hold no seeds.
+          foreach ($f in @('selftest-windows.json', 'launch\launch.jsonl', 'selftest.err', 'server.log', 'server.err')) {
+            $path = Join-Path $env:RUNNER_TEMP $f
+            if (Test-Path $path) {
+              Write-Host "--- $path (tail)"
+              Get-Content $path -Tail 60
+            }
+          }
+      - name: Stop sp2p-server
+        if: always()
+        run: |
+          if ($env:SERVER_PID) { taskkill /PID $env:SERVER_PID /T /F 2>&1 | Out-Null; $global:LASTEXITCODE = 0 }

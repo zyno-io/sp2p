@@ -8,6 +8,10 @@ make build-cli      # CLI only → bin/sp2p
 make build-server   # Server only → bin/sp2p-server (requires web built first)
 make build-web      # Web build via npm
 make test           # go test ./...
+# desktop app (apps/desktop, needs its frontend built first)
+apps/desktop/scripts/build-macos.sh VERSION    # universal bin/SP2P.app, ad-hoc signed
+apps/desktop/scripts/selftest.sh               # --selftest against a local server and the CLI
+(cd apps/desktop && go test -race ./internal/...)   # service layer, no UI
 make dev            # Dev server on :8080
 ```
 
@@ -17,7 +21,8 @@ make dev            # Dev server on :8080
 cmd/sp2p/           CLI client (send/receive)
 cmd/sp2p-server/    Signaling server
 appcore/            gomobile-safe Go facade for the native apps (first-party only, no API stability)
-scripts/apps/       gomobile build scripts (xcframework, AAR)
+apps/desktop/       Wails v3 desktop app: own go.mod, imports only appcore, CGO on macOS only (Windows build is CGO-free)
+scripts/apps/       gomobile build scripts (xcframework, AAR), check-modules.sh
 internal/
   archive/          TAR archiving for multi-file sends
   cli/              Terminal UI, key listeners, progress bars
@@ -52,7 +57,7 @@ plugins/sp2p/       Agent Skill (skills/sp2p/SKILL.md, embedded by web.go and se
 - Error handling: wrap with `fmt.Errorf("context: %w", err)`
 - Context passed explicitly through call chains
 - Packages are flat within `internal/` — no deep nesting (one deliberate exception: `internal/testturn/testturnd/`, a CI-only binary nested under the only library it wraps — see docs/testing.md's TURN relay section)
-- CGO_ENABLED=0 for fully static binaries. Exception, apps only: gomobile (`appcore` bindings) and the macOS desktop shell need CGO; the CLI and server stay CGO_ENABLED=0 and must not import `golang.org/x/mobile`
+- CGO_ENABLED=0 for fully static binaries. Exception, apps only: gomobile (`appcore` bindings) and the macOS desktop shell need CGO (the Windows desktop build is CGO-free); the CLI and server stay CGO_ENABLED=0 and must not import `golang.org/x/mobile`
 
 ## Build Flags (ldflags)
 
