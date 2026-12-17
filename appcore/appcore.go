@@ -22,6 +22,7 @@ import (
 	"github.com/zyno-io/sp2p/internal/conn"
 	"github.com/zyno-io/sp2p/internal/flow"
 	"github.com/zyno-io/sp2p/internal/link"
+	"github.com/zyno-io/sp2p/internal/semver"
 	"github.com/zyno-io/sp2p/internal/signal"
 )
 
@@ -32,6 +33,12 @@ var version = "dev"
 const DefaultServerURL = "https://sp2p.io"
 
 const previewTimeout = 20 * time.Second
+
+// IsNewerVersion reports whether candidate is a newer release than current
+// (semantic versions). It is false if either version is empty, "dev" or
+// unparsable, so IsNewerVersion("0.0.0", v) also tells whether v is a usable
+// version at all. Apps use it to keep the highest version they were told about.
+func IsNewerVersion(current, candidate string) bool { return semver.IsNewer(current, candidate) }
 
 // CoreVersion returns the version of the core module ("dev" if unset).
 func CoreVersion() string { return version }
