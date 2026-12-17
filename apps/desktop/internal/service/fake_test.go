@@ -69,6 +69,9 @@ type fakeCore struct {
 	recvs   []receiveParams
 	handles []*fakeHandle
 	fetchN  atomic.Int32
+	cancelN atomic.Int32
+	// fetchC, when set, replaces fetch and also sees the cancel channel.
+	fetchC func(sid string, cancelled <-chan struct{}) (*appcore.Preview, error)
 }
 
 func (f *fakeCore) Parse(input, def string) (parsedLink, error) {
@@ -83,12 +86,35 @@ func (f *fakeCore) Parse(input, def string) (parsedLink, error) {
 	return fakeLink{sid: m[2], host: host, pq: true, def: host == "sp2p.io"}, nil
 }
 
-func (f *fakeCore) FetchPreview(_ *appcore.Options, l parsedLink) (*appcore.Preview, error) {
-	f.fetchN.Add(1)
-	if f.fetch == nil {
+// fakeFetch is a cancellable fake preview fetch. A test's fetch function can
+// watch cancelCh to model a fetch that stops when cancelled.
+type fakeFetch struct {
+	f        *fakeCore
+	sid      string
+	cancelCh chan struct{}
+	once     sync.Once
+}
+
+func (p *fakeFetch) Cancel() {
+	p.once.Do(func() {
+		p.f.cancelN.Add(1)
+		close(p.cancelCh)
+	})
+}
+
+func (p *fakeFetch) Run() (*appcore.Preview, error) {
+	p.f.fetchN.Add(1)
+	if p.f.fetch == nil {
 		return &appcore.Preview{Name: "report.pdf", Size: 1234, FileCount: 1}, nil
 	}
-	return f.fetch(l.SessionID())
+	if p.f.fetchC != nil {
+		return p.f.fetchC(p.sid, p.cancelCh)
+	}
+	return p.f.fetch(p.sid)
+}
+
+func (f *fakeCore) NewPreviewFetch(_ *appcore.Options, l parsedLink) (previewFetch, error) {
+	return &fakeFetch{f: f, sid: l.SessionID(), cancelCh: make(chan struct{})}, nil
 }
 
 func (f *fakeCore) newHandle(ls appcore.Listener) *fakeHandle {

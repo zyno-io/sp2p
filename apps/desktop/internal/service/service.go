@@ -31,7 +31,12 @@ type linkEntry struct {
 	st      LinkState
 	link    parsedLink
 	preview *appcore.Preview
-	gen     int
+	// gen guards late results: it changes whenever the in-flight fetch is
+	// superseded or abandoned. fetch is that fetch (cancelled on decline,
+	// dismissal, retry and shutdown); gen stays as a second guard for a
+	// result that was already on its way when the cancel landed.
+	gen   int
+	fetch previewFetch
 	// reported is the last status sent to the report sink.
 	reported string
 }
@@ -42,7 +47,6 @@ type transferEntry struct {
 	ready      chan struct{} // closed once the handle is set or Start failed
 	final      chan struct{} // closed once the entry is final
 	isFinal    bool
-	cancelReq  bool
 	linkID     string // receive: the link this came from
 	sessionID  string
 	items      int
@@ -68,6 +72,7 @@ type Service struct {
 	links     map[string]*linkEntry
 	transfers map[string]*transferEntry
 	closed    bool
+	update    string // newest server version reported by any transfer, or ""
 	readySeen bool
 	out       []outItem
 	emitMu    sync.Mutex
@@ -126,6 +131,9 @@ func (s *Service) options() *appcore.Options {
 	o.ServerURL = s.cfg.ServerURL
 	o.ClientApp = "desktop"
 	o.ClientVersion = s.cfg.AppVersion
+	if s.cfg.Transport != "" {
+		_ = o.SetTransport(s.cfg.Transport) // invalid values stay on auto
+	}
 	return o
 }
 
@@ -220,7 +228,7 @@ func (s *Service) nextSeqLocked() int64 { s.seq++; return s.seq }
 // frontend is up.
 func (s *Service) snapshot() Snapshot {
 	s.mu.Lock()
-	snap := Snapshot{Rev: s.rev, Links: []LinkState{}, Transfers: []TransferState{}}
+	snap := Snapshot{Rev: s.rev, UpdateAvailable: s.update, Links: []LinkState{}, Transfers: []TransferState{}}
 	for _, e := range s.links {
 		snap.Links = append(snap.Links, e.st)
 	}
@@ -318,7 +326,8 @@ func (s *Service) openLink(input string, src Source) OpenResult {
 	}
 	s.links[e.st.ID] = e
 	s.stampLinkLocked(e)
-	go s.fetchPreview(e, e.gen)
+	pf := s.newFetchLocked(e)
+	go s.fetchPreview(e, e.gen, pf)
 	return OpenResult{LinkID: e.st.ID}
 }
 
@@ -334,13 +343,39 @@ func (s *Service) newIDLocked(prefix string) string {
 	return prefix + strconv.FormatInt(idCounter.n, 10)
 }
 
-func (s *Service) fetchPreview(e *linkEntry, gen int) {
-	p, err := s.core.FetchPreview(s.options(), e.link)
+// newFetchLocked creates the entry's preview fetch (no I/O until Run).
+func (s *Service) newFetchLocked(e *linkEntry) previewFetch {
+	pf, err := s.core.NewPreviewFetch(s.options(), e.link)
+	if err != nil {
+		pf = failedFetch{err: err}
+	}
+	e.fetch = pf
+	return pf
+}
+
+// failedFetch reports a fetch that could not be created.
+type failedFetch struct{ err error }
+
+func (f failedFetch) Run() (*appcore.Preview, error) { return nil, f.err }
+func (failedFetch) Cancel()                          {}
+
+// abandonFetchLocked stops the entry's in-flight fetch and drops its result.
+func (e *linkEntry) abandonFetchLocked() {
+	e.gen++
+	if e.fetch != nil {
+		e.fetch.Cancel()
+		e.fetch = nil
+	}
+}
+
+func (s *Service) fetchPreview(e *linkEntry, gen int, pf previewFetch) {
+	p, err := pf.Run()
 	s.mu.Lock()
 	if s.links[e.st.ID] != e || e.gen != gen || e.st.Status != LinkLoading {
 		s.mu.Unlock()
 		return // declined, retried or evicted meanwhile
 	}
+	e.fetch = nil
 	switch {
 	case err == nil && p != nil:
 		e.preview = p
@@ -377,13 +412,14 @@ func (s *Service) RetryPreview(linkID string) {
 		s.mu.Unlock()
 		return
 	}
-	e.gen++
+	e.abandonFetchLocked()
 	e.st.Status = LinkLoading
 	e.st.ErrorCode, e.st.ErrorMessage, e.st.ErrorDetail = "", "", ""
 	s.stampLinkLocked(e)
 	gen := e.gen
+	pf := s.newFetchLocked(e)
 	s.mu.Unlock()
-	go s.fetchPreview(e, gen)
+	go s.fetchPreview(e, gen, pf)
 	s.flush()
 }
 
@@ -395,7 +431,7 @@ func (s *Service) DeclineLink(linkID string) {
 		s.mu.Unlock()
 		return
 	}
-	e.gen++
+	e.abandonFetchLocked()
 	delete(s.links, linkID)
 	s.removedLocked(linkID)
 	s.mu.Unlock()
@@ -524,7 +560,7 @@ func (s *Service) SendPaths(paths []string, src Source) (string, error) {
 	s.mu.Unlock()
 	s.flush()
 
-	// Start runs outside the lock: preparing a folder walks it.
+	// StartSend returns at once; the core walks the paths on the transfer.
 	h, err := s.core.StartSend(s.options(), sendParams{Paths: append([]string(nil), paths...)}, &listener{s: s, e: t})
 	s.attach(t, h, err)
 	return t.st.ID, nil
@@ -544,8 +580,7 @@ func describePaths(paths []string) (name string, size int64, isFolder bool) {
 	return name, size, isFolder
 }
 
-// attach records the outcome of Start: the handle (applying a Cancel that
-// arrived earlier) or a synchronous failure.
+// attach records the outcome of Start: the handle or a synchronous failure.
 func (s *Service) attach(t *transferEntry, h handle, err error) {
 	s.mu.Lock()
 	if err != nil {
@@ -560,12 +595,8 @@ func (s *Service) attach(t *transferEntry, h handle, err error) {
 		return
 	}
 	t.h = h
-	cancel := t.cancelReq
 	close(t.ready)
 	s.mu.Unlock()
-	if cancel {
-		h.Cancel()
-	}
 }
 
 // finishLocked puts an entry into its final state. It is the only place
@@ -615,8 +646,8 @@ func (s *Service) waitHandle(t *transferEntry) handle {
 }
 
 // Cancel stops a transfer (for a send waiting for a receiver, "Stop
-// sharing"). A cancel that arrives before Start returns is applied as soon as
-// the handle is set.
+// sharing"). The core's Start returns at once, so waiting for the handle is
+// brief; the core then stops even a large folder walk.
 func (s *Service) Cancel(id string) {
 	s.mu.Lock()
 	t := s.transfers[id]
@@ -624,10 +655,8 @@ func (s *Service) Cancel(id string) {
 		s.mu.Unlock()
 		return
 	}
-	t.cancelReq = true
-	h := t.h
 	s.mu.Unlock()
-	if h != nil {
+	if h := s.waitHandle(t); h != nil {
 		h.Cancel()
 	}
 }
@@ -699,7 +728,7 @@ func (s *Service) Dismiss(id string) {
 			}
 		}
 	} else if l := s.links[id]; l != nil && l.st.Status == LinkInvalid {
-		l.gen++
+		l.abandonFetchLocked()
 		delete(s.links, id)
 		s.removedLocked(id)
 	}
@@ -735,6 +764,9 @@ func (s *Service) SavedPath(transferID string) (string, bool) {
 func (s *Service) Shutdown(grace time.Duration) {
 	s.mu.Lock()
 	s.closed = true
+	for _, e := range s.links {
+		e.abandonFetchLocked()
+	}
 	var pending []*transferEntry
 	for _, t := range s.transfers {
 		if !t.isFinal {
@@ -822,20 +854,20 @@ func (l *listener) OnVerifyCode(code string) {
 	})
 }
 
-func (l *listener) OnConnection(method, state, detail string) {
-	if state != "connected" {
+func (l *listener) OnConnection(method, state string, relayed bool, detail string) {
+	if state != "connected" || (method != "tcp" && method != "webrtc") {
 		return
 	}
-	var m string
-	switch method {
-	case "Direct TCP", "TCP":
-		m = "tcp"
-	case "WebRTC":
-		m = "webrtc"
-	default:
-		return
-	}
-	l.update(func(t *transferEntry) { t.st.Method = m })
+	l.update(func(t *transferEntry) { t.st.Method, t.st.Relayed = method, relayed })
+}
+
+// OnUpdateAvailable remembers the newest version the server reported. The
+// snapshot exposes it; there is no banner yet.
+func (l *listener) OnUpdateAvailable(latestVersion string) {
+	s := l.s
+	s.mu.Lock()
+	s.update = latestVersion
+	s.mu.Unlock()
 }
 
 func (l *listener) OnMetadata(name string, size int64, isFolder bool, fileCount int64) {
@@ -889,7 +921,7 @@ func (l *listener) OnRearm(reason string, attempt, max int64) {
 	l.update(func(t *transferEntry) {
 		t.st.Rearm = &Rearm{Reason: reason, Attempt: attempt, Max: max}
 		t.st.Relay, t.st.Approval = false, nil
-		t.st.VerifyCode, t.st.PeerType, t.st.Method = "", "", ""
+		t.st.VerifyCode, t.st.PeerType, t.st.Method, t.st.Relayed = "", "", "", false
 		t.st.Done = 0
 		t.st.Status = StatusWaiting
 	})

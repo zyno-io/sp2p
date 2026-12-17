@@ -112,7 +112,8 @@ type TransferState struct {
 	Signaling    string    `json:"signaling"`
 	ShareURL     string    `json:"shareUrl"` // sends only
 	VerifyCode   string    `json:"verifyCode"`
-	Method       string    `json:"method"` // "tcp", "webrtc" or ""
+	Method       string    `json:"method"`  // "tcp", "webrtc" or ""
+	Relayed      bool      `json:"relayed"` // the connected route goes through a TURN relay
 	PeerType     string    `json:"peerType"`
 	Name         string    `json:"name"`
 	Size         int64     `json:"size"`
@@ -142,9 +143,10 @@ type StateEvent struct {
 
 // Snapshot is the whole state at Rev.
 type Snapshot struct {
-	Rev       int64           `json:"rev"`
-	Links     []LinkState     `json:"links"`
-	Transfers []TransferState `json:"transfers"`
+	Rev             int64           `json:"rev"`
+	UpdateAvailable string          `json:"updateAvailable"` // newest version the server reported, or ""
+	Links           []LinkState     `json:"links"`
+	Transfers       []TransferState `json:"transfers"`
 }
 
 // OpenResult is the outcome of opening a link.
@@ -186,6 +188,9 @@ type Config struct {
 	Emit         func(StateEvent) // required; in order, outside the state lock; must not call back into the Service
 	Attention    func()           // an OS intent arrived: show and focus the window
 	Report       func(ReportEvent)
+	// Transport forces a connection lane: "" or "auto", "tcp" or "webrtc".
+	// Only the self-test sets it; an invalid value falls back to auto.
+	Transport string
 
 	// Test seams.
 	core      core

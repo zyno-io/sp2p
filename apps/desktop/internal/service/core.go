@@ -37,10 +37,17 @@ type receiveParams struct {
 	Approved *appcore.Preview
 }
 
+// previewFetch is a cancellable preview fetch (satisfied by
+// *appcore.PreviewFetch).
+type previewFetch interface {
+	Run() (*appcore.Preview, error)
+	Cancel()
+}
+
 // core is the seam over appcore, so tests can use a deterministic fake.
 type core interface {
 	Parse(input, defaultServer string) (parsedLink, error)
-	FetchPreview(opts *appcore.Options, l parsedLink) (*appcore.Preview, error)
+	NewPreviewFetch(opts *appcore.Options, l parsedLink) (previewFetch, error)
 	StartSend(opts *appcore.Options, p sendParams, ls appcore.Listener) (handle, error)
 	StartReceive(opts *appcore.Options, l parsedLink, p receiveParams, ls appcore.Listener) (handle, error)
 }
@@ -64,12 +71,12 @@ func (realCore) Parse(input, defaultServer string) (parsedLink, error) {
 	return realLink{l: l}, nil
 }
 
-func (realCore) FetchPreview(opts *appcore.Options, l parsedLink) (*appcore.Preview, error) {
+func (realCore) NewPreviewFetch(opts *appcore.Options, l parsedLink) (previewFetch, error) {
 	rl, ok := l.(realLink)
 	if !ok {
 		return nil, fmt.Errorf("unexpected link type %T", l)
 	}
-	return appcore.FetchPreview(opts, rl.l)
+	return appcore.NewPreviewFetch(opts, rl.l), nil
 }
 
 func (realCore) StartSend(opts *appcore.Options, p sendParams, ls appcore.Listener) (handle, error) {

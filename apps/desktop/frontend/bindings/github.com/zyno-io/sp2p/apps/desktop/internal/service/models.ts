@@ -87,6 +87,11 @@ export interface Rearm {
  */
 export interface Snapshot {
     "rev": number;
+
+    /**
+     * newest version the server reported, or ""
+     */
+    "updateAvailable": string;
     "links": LinkState[] | null;
     "transfers": TransferState[] | null;
 }
@@ -123,6 +128,11 @@ export interface TransferState {
      * "tcp", "webrtc" or ""
      */
     "method": string;
+
+    /**
+     * the connected route goes through a TURN relay
+     */
+    "relayed": boolean;
     "peerType": string;
     "name": string;
     "size": number;

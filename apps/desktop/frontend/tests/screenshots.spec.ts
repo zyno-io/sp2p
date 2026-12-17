@@ -20,6 +20,7 @@ const STATES = [
   "13-receive-done",
   "14-error-wrong-code",
   "15-error-link-expired",
+  "16-receive-transferring-relayed",
 ];
 const THEMES = ["light", "dark"] as const;
 
