@@ -286,14 +286,16 @@ func EstablishWebRTC(ctx context.Context, sigClient *signal.Client, cfg WebRTCCo
 
 	// Log the selected ICE candidate pair so verbose output shows
 	// whether the connection is direct (host/srflx) or relayed (relay).
+	relayed := false
 	if pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair(); err == nil && pair != nil {
+		relayed = pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay
 		logVerbose(cfg.OnLog, "WebRTC: selected candidate pair: local %s %s:%d ↔ remote %s %s:%d",
 			pair.Local.Typ.String(), pair.Local.Address, pair.Local.Port,
 			pair.Remote.Typ.String(), pair.Remote.Address, pair.Remote.Port)
 	}
 
 	if cfg.OnStatus != nil {
-		cfg.OnStatus(MethodStatus{Method: "WebRTC", State: "connected"})
+		cfg.OnStatus(MethodStatus{Method: "WebRTC", State: "connected", Relayed: relayed})
 	}
 
 	// Signal connected via signaling server (best-effort — the data channel
