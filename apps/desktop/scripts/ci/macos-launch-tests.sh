@@ -151,6 +151,7 @@ start_sender() {
   [ -n "$code" ] || fail "sender $label printed no session event"
   SENDER_CODE="$code"
   SESSION="${code%%-*}"
+  sleep 1 # let the sender upload its preview, so the app's first fetch finds it
   echo "sender $label session: $SESSION"
 }
 
@@ -174,8 +175,8 @@ reset_report
 start_sender A
 SESSION_A="$SESSION"
 open "sp2p://$HOSTPORT/r#$SENDER_CODE"
-wait_report "link A delivered" 60 \
-  'any(.[]; .event == "link" and .sessionId == $s and (.status == "ready" or .status == "unavailable"))' \
+wait_report "link A delivered with a preview" 60 \
+  'any(.[]; .event == "link" and .sessionId == $s and .status == "ready")' \
   --arg s "$SESSION_A"
 wait_report "frontend_ready" 60 'any(.[]; .event == "frontend_ready")'
 capture 02-receive-url-cold
@@ -196,8 +197,8 @@ echo "== d. warm sp2p:// URL (B)"
 start_sender B
 SESSION_B="$SESSION"
 open "sp2p://$HOSTPORT/r#$SENDER_CODE"
-wait_report "link B delivered" 60 \
-  'any(.[]; .event == "link" and .sessionId == $s and (.status == "ready" or .status == "unavailable"))' \
+wait_report "link B delivered with a preview" 60 \
+  'any(.[]; .event == "link" and .sessionId == $s and .status == "ready")' \
   --arg s "$SESSION_B"
 [ "$(proc_count)" = "1" ] || fail "expected one process after warm URL, got $(proc_count)"
 pass "warm sp2p:// delivered session $SESSION_B, still one process"
@@ -224,8 +225,8 @@ fi
 second_rc=0
 wait "$SECOND" || second_rc=$?
 [ "$second_rc" -eq 0 ] || fail "second instance exited with $second_rc"
-wait_report "link C forwarded to the first instance" 30 \
-  'any(.[]; .event == "link" and .sessionId == $s and .pid == $pid and (.status == "ready" or .status == "unavailable"))' \
+wait_report "link C forwarded to the first instance, with a preview" 30 \
+  'any(.[]; .event == "link" and .sessionId == $s and .pid == $pid and .status == "ready")' \
   --arg s "$SESSION_C" --argjson pid "$MAIN"
 wait_report "second_instance intent" 30 \
   'any(.[]; .event == "intent" and .source == "second_instance" and .pid == $pid and .links >= 1)' \
