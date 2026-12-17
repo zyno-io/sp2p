@@ -151,7 +151,13 @@ start_sender() {
   [ -n "$code" ] || fail "sender $label printed no session event"
   SENDER_CODE="$code"
   SESSION="${code%%-*}"
-  sleep 1 # let the sender upload its preview, so the app's first fetch finds it
+  # Wait until the sender's preview is served, so the app's first fetch finds it.
+  for ((i = 0; i < 25; i++)); do
+    [ "$(curl -s -o /dev/null -w '%{http_code}' "$SERVER_URL/api/file-info/$SESSION" || true)" = "200" ] && break
+    sleep 0.2
+  done
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "$SERVER_URL/api/file-info/$SESSION" || true)" = "200" ] ||
+    fail "sender $label's preview was not served at /api/file-info within 5s"
   echo "sender $label session: $SESSION"
 }
 

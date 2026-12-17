@@ -147,7 +147,16 @@ function Start-Sender([string]$label) {
                     $code = [string]$obj.code
                     $session = $code.Split('-')[0]
                     Write-Host "sender $label session: $session"
-                    Start-Sleep -Seconds 1 # let the sender upload its preview, so the app's first fetch finds it
+                    # Wait until the sender's preview is served, so the app's first fetch finds it.
+                    $served = $false
+                    for ($i = 0; $i -lt 25 -and -not $served; $i++) {
+                        try {
+                            $r = Invoke-WebRequest -UseBasicParsing -Uri "$ServerUrl/api/file-info/$session" -TimeoutSec 2
+                            $served = ($r.StatusCode -eq 200)
+                        } catch { $served = $false }
+                        if (-not $served) { Start-Sleep -Milliseconds 200 }
+                    }
+                    if (-not $served) { Fail "sender $label's preview was not served at /api/file-info within 5s" }
                     return @{ Code = $code; Session = $session }
                 }
             }
