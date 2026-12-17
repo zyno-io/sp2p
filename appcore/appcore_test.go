@@ -127,11 +127,13 @@ func (r *recorder) count(name string) int {
 	return n
 }
 
-func (r *recorder) OnPhase(p string)            { defer r.enter("phase " + p)() }
-func (r *recorder) OnSignaling(s string)        { defer r.enter("signaling " + s)() }
-func (r *recorder) OnPeer(c string)             { defer r.enter("peer " + c)() }
-func (r *recorder) OnVerifyCode(c string)       { defer r.enter("verify")() }
-func (r *recorder) OnConnection(m, s, d string) { defer r.enter("connection " + m + " " + s)() }
+func (r *recorder) OnPhase(p string)      { defer r.enter("phase " + p)() }
+func (r *recorder) OnSignaling(s string)  { defer r.enter("signaling " + s)() }
+func (r *recorder) OnPeer(c string)       { defer r.enter("peer " + c)() }
+func (r *recorder) OnVerifyCode(c string) { defer r.enter("verify")() }
+func (r *recorder) OnConnection(m, s string, relayed bool, d string) {
+	defer r.enter(fmt.Sprintf("connection %s %s relayed=%v %s", m, s, relayed, d))()
+}
 func (r *recorder) OnMetadata(name string, size int64, f bool, n int64) {
 	defer r.enter(fmt.Sprintf("metadata %s %d", name, size))()
 }
@@ -146,6 +148,7 @@ func (r *recorder) OnRelayPromptClosed()         { defer r.enter("relayclosed")(
 func (r *recorder) OnRearm(reason string, a, m int64) {
 	defer r.enter("rearm " + reason)()
 }
+func (r *recorder) OnUpdateAvailable(v string) { defer r.enter("update " + v)() }
 func (r *recorder) OnLink(shareURL, code string) {
 	defer r.enter("link")()
 	r.link <- shareURL
@@ -696,8 +699,18 @@ func TestRequestValidation(t *testing.T) {
 	}
 	missing := NewSendRequest()
 	missing.AddPath(filepath.Join(t.TempDir(), "nope"))
-	if _, err := StartSend(s.options(), missing, rec); ErrorCode(err) != CodeInvalidRequest {
+	// Prepare errors are asynchronous: StartSend returns and the error
+	// arrives through Await and OnError.
+	mrec := newRecorder(t)
+	mtr, err := StartSend(s.options(), missing, mrec)
+	if err != nil {
+		t.Fatalf("missing path: StartSend failed synchronously: %v", err)
+	}
+	if err := waitTransfer(t, mtr); ErrorCode(err) != CodeInvalidRequest {
 		t.Errorf("missing path: %v", err)
+	}
+	if mrec.lastCode != CodeInvalidRequest {
+		t.Errorf("missing path OnError code = %q", mrec.lastCode)
 	}
 	bad := s.options()
 	bad.ServerURL = "ftp://x"

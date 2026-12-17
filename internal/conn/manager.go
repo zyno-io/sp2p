@@ -36,6 +36,10 @@ type MethodStatus struct {
 	Method string // "WebRTC", "TCP"
 	State  string // "trying", "connected", "failed", "skipped"
 	Detail string // e.g., "STUN gathering...", "port 48291 mapped"
+	// Relayed is set on a "connected" status when the connection runs through
+	// a TURN relay (the selected ICE candidate pair has a relay candidate).
+	// It is false for TCP and whenever the pair could not be read.
+	Relayed bool
 }
 
 // StatusCallback is called when a connection method changes state.

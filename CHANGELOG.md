@@ -8,7 +8,7 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ### Added
 
-- `sp2p receive`, `rsync recv` and `tunnel connect` accept a full share link (`https://HOST/r#CODE`, `sp2p://HOST/r#CODE`, or `sp2p://HOST/r?c=CODE`) as well as a bare code. The link names the server for that run; a conflicting `-server`, `SP2P_SERVER` or config-file server is an error, while the built-in default server yields to the link.
+- `sp2p receive`, `rsync recv` and `tunnel connect` accept a full share link (`https://HOST/r#CODE`, `sp2p://HOST/r#CODE`, or `sp2p://HOST/r?c=CODE`) as well as a bare code. The link names the server for that run; a conflicting `-server`, `SP2P_SERVER` or config-file server is an error, while the built-in default server yields to the link. An `sp2p://` link to a loopback host (`localhost`, `127.0.0.1`, `::1`) uses plain http, so local development servers work through the URL scheme; every other `sp2p://` host stays https.
 
 ## [0.9.0] - 2026-12-16
 

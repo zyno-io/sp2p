@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zyno-io/sp2p/internal/conn"
 	"github.com/zyno-io/sp2p/internal/flow"
 	"github.com/zyno-io/sp2p/internal/link"
 	"github.com/zyno-io/sp2p/internal/signal"
@@ -43,7 +44,25 @@ type Options struct {
 	AllowRelay    bool   // use a TURN relay without prompting
 	Parallel      int64  // 0 = auto
 
-	transport string // test hook: "" (auto), "tcp", or "webrtc"
+	transport string // "" (auto), "tcp", or "webrtc"; see SetTransport
+}
+
+// SetTransport restricts the connection lanes: "auto" (the default; TCP and
+// WebRTC race), "tcp" or "webrtc". Any other value fails with invalid_request
+// and leaves the setting unchanged. Forcing a lane is for tests and
+// diagnostics; a forced lane cannot connect where only the other one can.
+func (o *Options) SetTransport(t string) error {
+	switch t {
+	case "", "auto":
+		o.transport = conn.TransportAuto
+	case "tcp":
+		o.transport = conn.TransportTCP
+	case "webrtc":
+		o.transport = conn.TransportWebRTC
+	default:
+		return newError(CodeInvalidRequest, "transport must be auto, tcp or webrtc")
+	}
+	return nil
 }
 
 // NewOptions returns Options with defaults.
@@ -134,19 +153,49 @@ type Preview struct {
 
 // FetchPreview downloads and decrypts the sender's preview, with a 20 second
 // overall timeout. A sender_offline error is soft: the sender may still be
-// reachable (older servers return it for live links without a preview).
+// reachable (older servers return it for live links without a preview). Use
+// NewPreviewFetch to be able to cancel it.
 func FetchPreview(o *Options, l *Link) (*Preview, error) {
-	if l == nil || l.l == nil {
+	return NewPreviewFetch(o, l).Run()
+}
+
+// PreviewFetch is a cancellable preview fetch. Run blocks (call it from a
+// background thread); Cancel may be called from any other thread.
+type PreviewFetch struct {
+	l      *link.Link
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// NewPreviewFetch prepares a preview fetch. It does no I/O until Run. A nil
+// link makes Run fail with invalid_request.
+func NewPreviewFetch(o *Options, l *Link) *PreviewFetch {
+	ctx, cancel := context.WithCancel(context.Background())
+	f := &PreviewFetch{ctx: ctx, cancel: cancel}
+	if l != nil {
+		f.l = l.l
+	}
+	return f
+}
+
+// Run fetches the preview (call it once) with the same 20 second timeout as FetchPreview. It
+// returns code cancelled after Cancel, including a Cancel that came first.
+func (f *PreviewFetch) Run() (*Preview, error) {
+	defer f.cancel()
+	if f.l == nil {
 		return nil, newError(CodeInvalidRequest, "missing link")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), previewTimeout)
+	ctx, cancel := context.WithTimeout(f.ctx, previewTimeout)
 	defer cancel()
-	p, err := fetchPreview(ctx, l.l)
+	p, err := fetchPreview(ctx, f.l)
 	if err != nil {
-		return nil, mapError(err, false)
+		return nil, mapError(err, f.ctx.Err() != nil)
 	}
 	return p, nil
 }
+
+// Cancel aborts Run. It is idempotent and safe from any goroutine.
+func (f *PreviewFetch) Cancel() { f.cancel() }
 
 func fetchPreview(ctx context.Context, l *link.Link) (*Preview, error) {
 	p, err := flow.FetchPreview(ctx, l, nil)

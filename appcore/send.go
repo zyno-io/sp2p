@@ -3,6 +3,7 @@
 package appcore
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"mime"
@@ -64,6 +65,12 @@ func (r *SendRequest) SetName(n string) { r.name = n }
 // StartSend registers a share link and sends to the first receiver that
 // pairs. The link stays valid across failed pairings (up to a few re-arms).
 // The Listener receives OnLink once the link is ready.
+//
+// It returns immediately. Only an invalid server URL or an empty or mixed
+// request fail synchronously. Everything else (walking folders, opening
+// entries, validating names) runs on the transfer's goroutine, so Cancel
+// stops it and its errors arrive through OnError and Await, with the same
+// codes as before.
 func StartSend(o *Options, r *SendRequest, l Listener) (*Transfer, error) {
 	base, err := o.serverBase()
 	if err != nil {
@@ -75,9 +82,11 @@ func StartSend(o *Options, r *SendRequest, l Listener) (*Transfer, error) {
 	if len(r.paths) > 0 && len(r.entries) > 0 {
 		return nil, newError(CodeInvalidRequest, "send either paths or entries, not both")
 	}
-	meta, reader, cleanup, err := r.prepare()
-	if err != nil {
-		return nil, err
+	// Snapshot the request, so later changes by the app cannot race prepare.
+	req := &SendRequest{
+		paths:   append([]string(nil), r.paths...),
+		entries: append([]entry(nil), r.entries...),
+		name:    r.name,
 	}
 
 	t, ctx := newTransfer(l)
@@ -85,8 +94,6 @@ func StartSend(o *Options, r *SendRequest, l Listener) (*Transfer, error) {
 	cfg := flow.SendConfig{
 		ServerURL:     signal.WebSocketURL(base),
 		BaseURL:       base,
-		Meta:          meta,
-		Reader:        reader,
 		RelayOK:       o.relayOK(),
 		ClientVersion: o.clientVersion(),
 		ClientApp:     o.clientApp(),
@@ -96,20 +103,25 @@ func StartSend(o *Options, r *SendRequest, l Listener) (*Transfer, error) {
 		MaxRearms:     maxRearms,
 	}
 	go func() {
-		defer cleanup()
-		t.finish(flow.Send(ctx, cfg, h), "")
+		meta, reader, cleanup, err := req.prepare(ctx)
+		if err == nil {
+			defer cleanup()
+			cfg.Meta, cfg.Reader = meta, reader
+			err = flow.Send(ctx, cfg, h)
+		}
+		t.finish(err, "")
 	}()
 	return t, nil
 }
 
-func (r *SendRequest) prepare() (*transfer.Metadata, io.Reader, func(), error) {
+func (r *SendRequest) prepare(ctx context.Context) (*transfer.Metadata, io.Reader, func(), error) {
 	if len(r.paths) > 0 {
 		for _, p := range r.paths {
 			if p == "" || p == "-" {
 				return nil, nil, nil, newError(CodeInvalidRequest, "invalid path")
 			}
 		}
-		meta, reader, cleanup, err := flow.PrepareInput(r.paths, "", false)
+		meta, reader, cleanup, err := flow.PrepareInputContext(ctx, r.paths, "", false)
 		if err != nil {
 			return nil, nil, nil, &coreError{code: CodeInvalidRequest, msg: err.Error(), err: err}
 		}
@@ -118,10 +130,10 @@ func (r *SendRequest) prepare() (*transfer.Metadata, io.Reader, func(), error) {
 		}
 		return meta, reader, cleanup, nil
 	}
-	return r.prepareEntries()
+	return r.prepareEntries(ctx)
 }
 
-func (r *SendRequest) prepareEntries() (*transfer.Metadata, io.Reader, func(), error) {
+func (r *SendRequest) prepareEntries(ctx context.Context) (*transfer.Metadata, io.Reader, func(), error) {
 	for _, e := range r.entries {
 		if e.opener == nil {
 			return nil, nil, nil, newError(CodeInvalidRequest, "entry without an opener")
@@ -144,7 +156,7 @@ func (r *SendRequest) prepareEntries() (*transfer.Metadata, io.Reader, func(), e
 		if mimeType == "" {
 			mimeType = "application/octet-stream"
 		}
-		src := &entrySource{name: e.name, size: e.size, opener: e.opener}
+		src := &entrySource{ctx: ctx, name: e.name, size: e.size, opener: e.opener}
 		return &transfer.Metadata{Name: name, Size: uint64(e.size), Type: mimeType}, src, func() { src.Close() }, nil
 	}
 
@@ -160,11 +172,11 @@ func (r *SendRequest) prepareEntries() (*transfer.Metadata, io.Reader, func(), e
 			Size:    e.size,
 			ModTime: mod,
 			Open: func() (io.ReadCloser, error) {
-				return openEntry(e.name, e.opener)
+				return openEntry(ctx, e.name, e.opener)
 			},
 		})
 	}
-	reader, info, err := archive.NewTarReaderFromEntries(entries)
+	reader, info, err := archive.NewTarReaderFromEntriesContext(ctx, entries)
 	if err != nil {
 		return nil, nil, nil, &coreError{code: CodeInvalidRequest, msg: err.Error(), err: err}
 	}
@@ -194,10 +206,35 @@ func archiveName(entries []entry) string {
 	return top
 }
 
-func openEntry(name string, o Opener) (io.ReadCloser, error) {
-	fd, err := o.Open()
-	if err != nil {
-		return nil, fmt.Errorf("opening %q: %w", name, err)
+// openEntry calls the app's Opener, which may block (a cloud-backed file, a
+// permission prompt). It stops waiting when ctx ends; a descriptor that
+// arrives later is closed.
+func openEntry(ctx context.Context, name string, o Opener) (io.ReadCloser, error) {
+	type result struct {
+		fd  int64
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		fd, err := o.Open()
+		ch <- result{fd, err}
+	}()
+	var fd int64
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return nil, fmt.Errorf("opening %q: %w", name, r.err)
+		}
+		fd = r.fd
+	case <-ctx.Done():
+		go func() {
+			if r := <-ch; r.err == nil {
+				if f := os.NewFile(uintptr(r.fd), name); f != nil {
+					f.Close()
+				}
+			}
+		}()
+		return nil, ctx.Err()
 	}
 	f := os.NewFile(uintptr(fd), name)
 	if f == nil {
@@ -208,6 +245,7 @@ func openEntry(name string, o Opener) (io.ReadCloser, error) {
 
 // entrySource lazily opens a single entry and checks its length.
 type entrySource struct {
+	ctx    context.Context
 	name   string
 	size   int64
 	opener Opener
@@ -226,7 +264,7 @@ func (s *entrySource) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	if s.f == nil {
-		f, err := openEntry(s.name, s.opener)
+		f, err := openEntry(s.ctx, s.name, s.opener)
 		if err != nil {
 			s.err = err
 			s.mu.Unlock()

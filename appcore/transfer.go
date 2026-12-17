@@ -34,7 +34,12 @@ type Listener interface {
 	OnSignaling(state string)
 	OnPeer(clientType string)
 	OnVerifyCode(code string)
-	OnConnection(method, state, detail string)
+	// OnConnection reports a connection method's progress. method is a stable
+	// token, "tcp" or "webrtc"; state is "trying", "connected", "failed" or
+	// "skipped"; relayed is true only on a "connected" event whose route goes
+	// through a TURN relay. detail is a human-readable display string (for
+	// example "Direct TCP", an address, or an error) and may change.
+	OnConnection(method, state string, relayed bool, detail string)
 	OnMetadata(name string, size int64, isFolder bool, fileCount int64)
 	// OnApprovalNeeded asks the user to accept an incoming transfer that did
 	// not match an approved preview. name is the file name that will be used
@@ -45,6 +50,9 @@ type Listener interface {
 	OnRelayPrompt()       // the app must call Transfer.AnswerRelay
 	OnRelayPromptClosed() // a pending relay prompt was withdrawn unanswered (re-arm, peer left, error, cancel); dismiss it
 	OnRearm(reason string, attempt, max int64)
+	// OnUpdateAvailable reports that the server runs a newer version than
+	// Options.ClientVersion (never called when ClientVersion is empty).
+	OnUpdateAvailable(latestVersion string)
 	OnComplete(totalBytes, durationMs int64, savedPath string)
 	OnError(code, message string)
 }
@@ -195,7 +203,22 @@ func (h *handler) OnTransferCode(code, baseURL string) {
 }
 
 func (h *handler) OnConnectionStatus(s conn.MethodStatus) {
-	h.t.q.push(func(l Listener) { l.OnConnection(s.Method, s.State, s.Detail) })
+	method, relayed, detail := methodToken(s.Method), s.Relayed, s.Detail
+	if detail == "" {
+		detail = s.Method // the display name ("Direct TCP", "TCP", "WebRTC")
+	}
+	h.t.q.push(func(l Listener) { l.OnConnection(method, s.State, relayed, detail) })
+}
+
+// methodToken maps conn's display method names to the stable tokens.
+func methodToken(m string) string {
+	switch strings.ToLower(m) {
+	case "webrtc":
+		return "webrtc"
+	case "tcp", "direct tcp":
+		return "tcp"
+	}
+	return strings.ToLower(m)
 }
 
 func (h *handler) OnConnectionMethodsReset() {}
@@ -240,11 +263,15 @@ func (h *handler) OnComplete(totalBytes uint64, d time.Duration) {
 	h.t.mu.Unlock()
 }
 
-func (h *handler) OnUpdateAvailable(string, string) {}
-func (h *handler) OnError(string)                   {}
-func (h *handler) OnParallelStreams(int)            {}
-func (h *handler) OnVerbose(string)                 {}
-func (h *handler) OnProtocolVersion(v int)          { h.version.Store(int32(v)) }
+// OnUpdateAvailable forwards the server's newer version.
+func (h *handler) OnUpdateAvailable(_, serverVersion string) {
+	h.t.q.push(func(l Listener) { l.OnUpdateAvailable(serverVersion) })
+}
+
+func (h *handler) OnError(string)          {}
+func (h *handler) OnParallelStreams(int)   {}
+func (h *handler) OnVerbose(string)        {}
+func (h *handler) OnProtocolVersion(v int) { h.version.Store(int32(v)) }
 
 // PromptRelay is only reached by flows that predate RelayPromptHandler.
 func (h *handler) PromptRelay() bool {
