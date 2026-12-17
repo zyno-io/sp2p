@@ -216,7 +216,7 @@ body.desktop input, body.desktop code, body.desktop .dest-path {
 .error-message .error-detail { margin-top: 0.2rem; font-size: 0.8rem; opacity: 0.85; overflow-wrap: anywhere; }
 .card .status-text { font-size: 0.9rem; }
 
-.dest-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; font-size: 0.88rem; }
+.dest-row { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; font-size: 0.88rem; }
 .dest-label { color: var(--ink-3); flex: none; }
 .dest-path { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 0.82rem; overflow-wrap: anywhere; }
 
