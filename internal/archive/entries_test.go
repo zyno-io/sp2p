@@ -5,6 +5,7 @@ package archive
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -267,5 +268,29 @@ func TestEntriesLargeCount(t *testing.T) {
 	}
 	if cw.bytes != info.Size || info.FileCount != n {
 		t.Fatalf("stream %d bytes / %d files; info %d / %d", cw.bytes, info.FileCount, info.Size, info.FileCount)
+	}
+}
+
+func TestTarReadersHonorACancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NewTarReaderContext(ctx, []string{dir}); !errors.Is(err, context.Canceled) {
+		t.Errorf("NewTarReaderContext err = %v", err)
+	}
+	entries := []Entry{{Name: "a.txt", Size: 1, Open: func() (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("x")), nil
+	}}}
+	if _, _, err := NewTarReaderFromEntriesContext(ctx, entries); !errors.Is(err, context.Canceled) {
+		t.Errorf("NewTarReaderFromEntriesContext err = %v", err)
+	}
+	// The same inputs work with a live context.
+	if r, _, err := NewTarReaderFromEntriesContext(context.Background(), entries); err != nil {
+		t.Errorf("live context: %v", err)
+	} else {
+		r.Close()
 	}
 }

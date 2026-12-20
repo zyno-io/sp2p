@@ -18,6 +18,7 @@ import (
 	"github.com/zyno-io/sp2p/internal/config"
 	"github.com/zyno-io/sp2p/internal/conn"
 	"github.com/zyno-io/sp2p/internal/safetext"
+	sp2psignal "github.com/zyno-io/sp2p/internal/signal"
 )
 
 var version = "dev"
@@ -429,21 +430,10 @@ func requestedMachineOutput(args []string) (bool, string) {
 // deriveWSURL converts a base URL to its WebSocket equivalent,
 // appending /ws unless the URL already has a ws(s):// scheme
 // (indicating the caller provided an explicit WebSocket URL).
-func deriveWSURL(base string) string {
-	if strings.HasPrefix(base, "ws://") || strings.HasPrefix(base, "wss://") {
-		return base
-	}
-	ws := strings.Replace(base, "https://", "wss://", 1)
-	ws = strings.Replace(ws, "http://", "ws://", 1)
-	return ws + "/ws"
-}
+func deriveWSURL(base string) string { return sp2psignal.WebSocketURL(base) }
 
 // deriveBaseURL converts a server URL (which may be ws(s)://) back to http(s)://.
-func deriveBaseURL(serverURL string) string {
-	base := strings.Replace(serverURL, "wss://", "https://", 1)
-	base = strings.Replace(base, "ws://", "http://", 1)
-	return strings.TrimSuffix(base, "/ws")
-}
+func deriveBaseURL(serverURL string) string { return sp2psignal.BaseURL(serverURL) }
 
 // parseTransport validates and normalizes the -transport flag value,
 // returning the corresponding conn.Transport* constant.
