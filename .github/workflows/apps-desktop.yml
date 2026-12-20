@@ -207,11 +207,12 @@ jobs:
             echo "the installed app is not offered for a folder" >&2
             exit 1
           fi
-          # The runner's LaunchServices does not list the app for plain files
-          # (NSWorkspace.urlsForApplications) even with public.item/public.data
-          # declared; the launch tests below still open files through the app.
+          # NSWorkspace.urlsForApplications never lists the app for a plain file,
+          # on the runner or on a real Mac, even though Finder's Open With offers
+          # it (confirmed by hand in G5; see F13 in apps/desktop/README.md). So
+          # this stays a warning; the launch tests below open files through the app.
           if ! grep -Fxq "file: $INSTALLED" <<<"$openers"; then
-            echo "::warning::LaunchServices does not offer the installed app for a plain file on this runner"
+            echo "::warning::urlsForApplications does not list the app for a plain file (expected; see F13)"
           fi
       - name: Launch tests (G2, G3, G4)
         timeout-minutes: 15
