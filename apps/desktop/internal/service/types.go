@@ -13,6 +13,7 @@ const (
 	SrcSecondInstance Source = "second_instance"
 	SrcAppleEventURL  Source = "apple_event_url"
 	SrcAppleEventFile Source = "apple_event_file"
+	SrcShellMenu      Source = "shell_menu"
 	SrcDrop           Source = "drop"
 	SrcPicker         Source = "picker"
 	SrcPaste          Source = "paste"

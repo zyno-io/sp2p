@@ -490,7 +490,7 @@ jobs:
         run: |
           apps/desktop/scripts/ci/screenshot-summary.sh "Windows native screenshots" \
             apps/desktop/native-screenshots/windows \
-            01-idle 02-receive-url-cold 03-send-sendto 04-cards
+            01-idle 02-receive-url-cold 03-send-sendto 03b-send-shell-menu 04-cards
           report="$RUNNER_TEMP/selftest-windows.json"
           if [ -f "$report" ]; then
             {
