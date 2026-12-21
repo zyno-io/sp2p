@@ -1,7 +1,7 @@
 # SP2P for iOS
 
 Native SwiftUI app (iOS 17+, bundle id `io.zyno.sp2p`) over the Go core
-(`appcore/`, bound with gomobile). Simulator only for now: no signing is set up.
+(`appcore/`, bound with gomobile). Team ID `VUDU4KEQ99`; simulator builds are unsigned, device signing is a later slice (below).
 
 ## Layout
 
@@ -92,6 +92,17 @@ sockets. There is no mid-transfer resume, so a transfer cannot survive it.
   receiver joins while the app is in front. The system UI shows only a count and size, never names.
 - The screen stays awake (idle timer disabled) while a transfer is active.
 
+## Signing and Universal Links
+
+- **Team:** `DEVELOPMENT_TEAM: VUDU4KEQ99` (project.yml). Bundle id `io.zyno.sp2p` is registered; App Store app ID `6850121172` (https://apps.apple.com/app/id6850121172).
+- **Associated Domains:** `App/SP2P.entitlements` holds `applinks:sp2p.io`. Links such as `https://sp2p.io/r#code` open the app via SwiftUI `.onOpenURL` (same path as `sp2p://`, fragment included).
+- **Production server flags** (serves the association file; see root README):
+  `SP2P_APPLE_APP_IDS=VUDU4KEQ99.io.zyno.sp2p` and `SP2P_APPLE_APP_STORE_ID=6850121172`.
+- **Verify:** on a Mac, `swcutil dl -d sp2p.io`; on a device, Settings › Developer › Universal Links diagnostics (needs a signed build with the entitlement).
+- **Simulator CI** stays unsigned (`CODE_SIGNING_ALLOWED=NO`); the team setting does not affect it.
+- **Later slice, device builds and TestFlight:** need a fastlane match setup reading the Signal24 match repo (`git@git.s24.dev:signal24/internal/fastlane.git`, team `VUDU4KEQ99`). CI on this public GitHub repo would need SSH access to git.s24.dev and `MATCH_PASSWORD`, so it is not wired yet.
+- **TODO:** add `com.apple.developer.networking.multicast` to the entitlements once Apple approves it.
+
 ## Fake states (screenshots)
 
 `-SP2PFakeState <name>` renders a state from fixed data with a fixed clock
@@ -112,5 +123,6 @@ uploads them as `screenshots-ios-simulator`.
 - Photos: no Live Photo pairing (only the original HEIC is sent; `.image` is imported before `.movie`), no per-item
   retry when a library item fails to load.
 - Owner decisions in `project.yml` comments: `ITSAppUsesNonExemptEncryption`,
-  multicast entitlement for mDNS candidates, universal links, signing.
+  multicast entitlement for mDNS candidates (waiting on Apple approval).
+- Device builds and TestFlight (see Signing and Universal Links).
 - `ContinuedProcessing` (iOS 26 `BGContinuedProcessingTask`) is unverified on a device; the simulator cannot run it.

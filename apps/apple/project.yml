@@ -15,6 +15,8 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
+    # Signal24's Apple team. Simulator CI still builds with CODE_SIGNING_ALLOWED=NO.
+    DEVELOPMENT_TEAM: VUDU4KEQ99
 packages:
   SP2PKit:
     path: Packages/SP2PKit
@@ -33,8 +35,9 @@ targets:
         INFOPLIST_FILE: App/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES
-        # Simulator-only for now: signing is configured by the owner.
+        # Automatic locally; CI/TestFlight signing (fastlane match) is a later slice.
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: App/SP2P.entitlements
     info:
       path: App/Info.plist
       properties:
@@ -63,13 +66,12 @@ targets:
         # TODO(owner): pion's mDNS candidates use raw multicast UDP, not Bonjour
         # service browsing, so NSBonjourServices is not set. Sending/receiving
         # multicast on a device needs the restricted
-        # com.apple.developer.networking.multicast entitlement; request it
-        # from Apple before relying on mDNS candidates (the simulator is fine).
+        # com.apple.developer.networking.multicast entitlement. Apple has not
+        # approved it yet; once it is, add it to App/SP2P.entitlements (the
+        # simulator is fine without it).
         # TODO(owner): ITSAppUsesNonExemptEncryption is intentionally unset.
         # Decide the export-compliance answer (the app uses AES-256-GCM and
         # X25519) and set it before the first TestFlight upload.
-        # TODO(owner): universal links (https://sp2p.io/r#...) need the
-        # Associated Domains entitlement and an apple-app-site-association file.
   SP2PKitTests:
     type: bundle.unit-test
     platform: iOS
