@@ -54,6 +54,7 @@ func run() int {
 		win     *application.WebviewWindow
 		started atomic.Bool
 	)
+	keepAwake := &awakeHolder{}
 	svc := service.New(service.Config{
 		ServerURL:  os.Getenv("SP2P_SERVER"),
 		AppVersion: version,
@@ -73,7 +74,8 @@ func run() int {
 				}()
 			}
 		},
-		Report: rep.write,
+		Report:    rep.write,
+		KeepAwake: keepAwake.set,
 	})
 
 	sub, err := fs.Sub(frontendFS, "frontend/dist")
@@ -104,7 +106,7 @@ func run() int {
 				}
 			},
 		},
-		OnShutdown: func() { svc.Shutdown(shutdownGrace) },
+		OnShutdown: func() { svc.Shutdown(shutdownGrace); keepAwake.set(false) },
 	})
 	native.app = app
 

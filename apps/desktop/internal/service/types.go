@@ -192,6 +192,10 @@ type Config struct {
 	Emit         func(StateEvent) // required; in order, outside the state lock; must not call back into the Service
 	Attention    func()           // an OS intent arrived: show and focus the window
 	Report       func(ReportEvent)
+	// KeepAwake is called with true when the first transfer becomes active
+	// (connecting, approval, relay, transferring) and false when the last one
+	// ends. Same delivery rules as Emit. nil = no-op.
+	KeepAwake func(active bool)
 	// Transport forces a connection lane: "" or "auto", "tcp" or "webrtc".
 	// Only the self-test sets it; an invalid value falls back to auto.
 	Transport string
