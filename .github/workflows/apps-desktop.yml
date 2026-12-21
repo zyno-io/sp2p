@@ -25,12 +25,25 @@ on:
       - "scripts/apps/**"
       - ".github/workflows/apps-desktop.yml"
 
+  # Reused by desktop-release.yml for desktop-v* tags. The PR/push behavior
+  # above is unchanged when this runs on its own.
+  workflow_call:
+    inputs:
+      version:
+        description: "Version for -X main.version (no desktop-v prefix). Empty: 0.1.0-ci.<sha8>."
+        type: string
+        default: ""
+      release:
+        description: "Release build: sign if secrets exist, build the DMG, upload release assets instead of the CI zip."
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
 concurrency:
-  group: apps-desktop-${{ github.ref }}
-  cancel-in-progress: true
+  group: apps-desktop-${{ inputs.release && 'release-' || '' }}${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.release }}
 
 jobs:
   # Wails-free service layer: Linux, with the race detector.
@@ -112,7 +125,9 @@ jobs:
             web/package-lock.json
             apps/desktop/frontend/package-lock.json
       - name: Set the version
-        run: echo "VERSION=0.1.0-ci.${GITHUB_SHA::8}" >> "$GITHUB_ENV"
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: echo "VERSION=${INPUT_VERSION:-0.1.0-ci.${GITHUB_SHA::8}}" >> "$GITHUB_ENV"
       - name: Fixtures (web, sp2p CLI, sp2p-server)
         run: |
           npm --prefix web ci
@@ -251,12 +266,89 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           done
       - name: Package the unsigned app
+        if: ${{ !inputs.release }}
         run: ditto -c -k --keepParent apps/desktop/bin/SP2P.app "$RUNNER_TEMP/sp2p-desktop_darwin_universal.zip"
       - name: Upload the unsigned app
+        if: ${{ !inputs.release }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sp2p-desktop_darwin_universal
           path: ${{ runner.temp }}/sp2p-desktop_darwin_universal.zip
+          retention-days: 7
+          if-no-files-found: error
+      # ---- Release only: sign, notarize, DMG ---------------------------------
+      - name: Detect Apple signing secrets
+        if: ${{ inputs.release }}
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE_P12" ]; then
+            echo "HAS_APPLE_SIGNING=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::APPLE_CERTIFICATE_P12 is not set: the macOS app stays ad-hoc signed and is not notarized"
+          fi
+      # PLACEHOLDER (untested until the owner supplies the Apple secrets). Skipped
+      # when APPLE_CERTIFICATE_P12 is unset: the app stays ad-hoc signed and the
+      # release notes say it is unsigned. Secrets can't appear in `if:`, so the
+      # detect step above turns their presence into HAS_APPLE_SIGNING.
+      - name: Developer ID sign and notarize (placeholder)
+        if: ${{ inputs.release && env.HAS_APPLE_SIGNING == 'true' }}
+        working-directory: apps/desktop
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          for v in APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+            [ -n "${!v}" ] || { echo "::error::$v is required when APPLE_CERTIFICATE_P12 is set"; exit 1; }
+          done
+          KEYCHAIN="$RUNNER_TEMP/sign.keychain-db"
+          KEYCHAIN_PW="$(uuidgen)"
+          echo "$APPLE_CERTIFICATE_P12" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
+          EXISTING="$(security list-keychains -d user | tr -d '"')"
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$KEYCHAIN" $EXISTING
+          rm -f "$RUNNER_TEMP/cert.p12"
+          codesign --force --sign "$APPLE_SIGNING_IDENTITY" --options runtime \
+            --entitlements build/darwin/entitlements.plist --timestamp bin/SP2P.app
+          codesign --verify --deep --strict bin/SP2P.app
+          echo "$APPLE_API_KEY_P8" | base64 -d > "$RUNNER_TEMP/AuthKey.p8"
+          ditto -c -k --keepParent bin/SP2P.app "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --wait \
+            --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID"
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/notarize.zip"
+          xcrun stapler staple bin/SP2P.app
+          spctl --assess --type execute --verbose bin/SP2P.app
+          security delete-keychain "$KEYCHAIN" || true
+      - name: Build the DMG
+        if: ${{ inputs.release }}
+        working-directory: apps/desktop
+        run: scripts/make-dmg.sh bin/SP2P.app bin/sp2p-desktop_darwin_universal.dmg
+      - name: Check the DMG
+        if: ${{ inputs.release }}
+        working-directory: apps/desktop
+        run: |
+          MP="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MP" bin/sp2p-desktop_darwin_universal.dmg
+          trap 'hdiutil detach "$MP" || true' EXIT
+          test -d "$MP/SP2P.app"
+          test "$(readlink "$MP/Applications")" = /Applications
+          "$MP/SP2P.app/Contents/MacOS/sp2p-desktop" --version | tee /dev/stderr | grep -F "sp2p-desktop $VERSION "
+      - name: Upload the DMG
+        if: ${{ inputs.release }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sp2p-desktop_darwin_universal.dmg
+          path: apps/desktop/bin/sp2p-desktop_darwin_universal.dmg
           retention-days: 7
           if-no-files-found: error
       - name: Reports on failure (session IDs and statuses only)
@@ -314,8 +406,11 @@ jobs:
             web/package-lock.json
             apps/desktop/frontend/package-lock.json
       - name: Set the version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          "VERSION=0.1.0-ci.$($env:GITHUB_SHA.Substring(0, 8))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $v = if ($env:INPUT_VERSION) { $env:INPUT_VERSION } else { "0.1.0-ci.$($env:GITHUB_SHA.Substring(0, 8))" }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Fixtures (web, sp2p CLI, sp2p-server)
         run: |
           npm --prefix web ci
@@ -357,9 +452,10 @@ jobs:
           $exe = (Resolve-Path bin\sp2p-desktop.exe).Path
           $installer = (Resolve-Path bin\sp2p-desktop_windows_amd64.exe).Path
           $info = (Get-Item $exe).VersionInfo
+          $short = ($env:VERSION -split '[-+]')[0]
           Write-Host "ProductName=$($info.ProductName) FileVersion=$($info.FileVersion) CompanyName=$($info.CompanyName)"
           if ($info.ProductName -ne 'SP2P') { throw "ProductName is '$($info.ProductName)', want SP2P" }
-          if ($info.FileVersion -notlike '0.1.0*') { throw "FileVersion is '$($info.FileVersion)', want 0.1.0*" }
+          if ($info.FileVersion -notlike "$short*") { throw "FileVersion is '$($info.FileVersion)', want $short*" }
           # S1 is unsigned; Phase 2b makes these Valid.
           foreach ($f in @($exe, $installer)) {
             $sig = Get-AuthenticodeSignature $f
@@ -502,6 +598,40 @@ jobs:
               echo
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+      # PLACEHOLDER (untested until the owner supplies the Azure secrets):
+      # Azure Trusted Signing through signtool and the Azure.CodeSigning.Dlib
+      # package (no third-party action). Skipped when AZURE_TENANT_ID is unset.
+      # It signs the installer only; signing the inner sp2p-desktop.exe too
+      # needs the signing hook inside build-windows.ps1 before makensis runs.
+      - name: Azure Trusted Signing (placeholder)
+        if: ${{ inputs.release }}
+        working-directory: apps/desktop
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TS_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TS_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TS_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+        run: |
+          if (-not $env:AZURE_TENANT_ID) {
+            Write-Warning 'AZURE_TENANT_ID is not set: the Windows installer is unsigned'
+            return
+          }
+          foreach ($n in 'AZURE_CLIENT_ID','AZURE_CLIENT_SECRET','AZURE_TS_ENDPOINT','AZURE_TS_ACCOUNT','AZURE_TS_PROFILE') {
+            if (-not (Get-Item "env:$n" -ErrorAction SilentlyContinue).Value) { throw "$n is required when AZURE_TENANT_ID is set" }
+          }
+          $pkg = Join-Path $env:RUNNER_TEMP 'tsc'
+          nuget install Microsoft.Trusted.Signing.Client -OutputDirectory $pkg -NonInteractive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dlib = (Get-ChildItem $pkg -Recurse -Filter Azure.CodeSigning.Dlib.dll | Where-Object FullName -like '*x64*' | Select-Object -First 1).FullName
+          $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object FullName -like '*\x64\*' | Sort-Object FullName | Select-Object -Last 1).FullName
+          $meta = Join-Path $env:RUNNER_TEMP 'metadata.json'
+          @{ Endpoint = $env:AZURE_TS_ENDPOINT; CodeSigningAccountName = $env:AZURE_TS_ACCOUNT; CertificateProfileName = $env:AZURE_TS_PROFILE } | ConvertTo-Json | Set-Content $meta
+          & $signtool sign /v /fd SHA256 /tr 'http://timestamp.acs.microsoft.com' /td SHA256 /dlib $dlib /dmdf $meta bin\sp2p-desktop_windows_amd64.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sig = Get-AuthenticodeSignature bin\sp2p-desktop_windows_amd64.exe
+          if ($sig.Status -ne 'Valid') { throw "installer signature is $($sig.Status)" }
       - name: Upload the unsigned installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

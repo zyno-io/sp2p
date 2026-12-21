@@ -1,0 +1,134 @@
+name: Desktop release
+
+# desktop-vX.Y.Z tags build the desktop app and create a DRAFT GitHub release.
+# Publishing is always a manual maintainer step, and these releases must never
+# become GitHub "Latest": the CLI's releases/latest/download/sp2p_* fallbacks
+# (and the server's bootstrap links) resolve through Latest.
+#
+# This does not collide with release.yml: its filter `v*` is matched against
+# the whole tag name, so it does not match `desktop-v1.2.3`.
+on:
+  push:
+    tags: ["desktop-v*"]
+
+permissions:
+  contents: read
+
+# Separate from release.yml's sp2p-production-deploy group: no deploy coupling.
+concurrency:
+  group: sp2p-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  parse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.parse.outputs.version }}
+    steps:
+      - name: Parse the tag
+        id: parse
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#desktop-v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' is not desktop-vX.Y.Z[-prerelease] (got version '$VERSION')"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Tag $TAG -> version $VERSION"
+
+  # The reusable build: tests, universal macOS app (signed if the Apple secrets
+  # exist) as a DMG, and the Windows installer (signed if the Azure secrets
+  # exist). Sets -X main.version=$VERSION, which the update banner compares.
+  build:
+    needs: parse
+    permissions:
+      contents: read
+    uses: ./.github/workflows/apps-desktop.yml
+    with:
+      version: ${{ needs.parse.outputs.version }}
+      release: true
+    secrets: inherit
+
+  release:
+    needs: [parse, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.parse.outputs.version }}
+      # Booleans only (never the secret values), for the release notes.
+      MAC_SIGNED: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
+      WIN_SIGNED: ${{ secrets.AZURE_TENANT_ID != '' }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sp2p-desktop_darwin_universal.dmg
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sp2p-desktop_windows_amd64
+          path: dist
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum sp2p-desktop_darwin_universal.dmg sp2p-desktop_windows_amd64.exe > checksums-desktop.txt
+          cat checksums-desktop.txt
+
+      - name: Release notes
+        run: |
+          {
+            echo "SP2P desktop app $VERSION."
+            echo
+            echo "- macOS: \`sp2p-desktop_darwin_universal.dmg\` (Apple silicon and Intel, macOS 13 or later)"
+            echo "- Windows: \`sp2p-desktop_windows_amd64.exe\` (installer, per user)"
+            echo "- SHA-256 sums: \`checksums-desktop.txt\`"
+            if [ "$MAC_SIGNED" != true ] || [ "$WIN_SIGNED" != true ]; then
+              echo
+              echo "**Unsigned build.**"
+              [ "$MAC_SIGNED" = true ] || echo "- macOS: not Developer ID signed or notarized (ad-hoc signed). Gatekeeper blocks the first launch: right-click the app, choose Open."
+              [ "$WIN_SIGNED" = true ] || echo "- Windows: not Authenticode signed. SmartScreen warns on the first run: choose More info, then Run anyway."
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+
+      # --latest=false is mandatory: see the header of this file.
+      - name: Create the draft release
+        run: |
+          set -euo pipefail
+          ARGS=()
+          case "$VERSION" in *-*) ARGS+=(--prerelease) ;; esac
+          gh release create "$TAG" \
+            --draft --latest=false \
+            --title "Desktop $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "${ARGS[@]}" \
+            dist/sp2p-desktop_darwin_universal.dmg \
+            dist/sp2p-desktop_windows_amd64.exe \
+            dist/checksums-desktop.txt
+
+      - name: Verify the release is a draft and not Latest
+        run: |
+          set -euo pipefail
+          state="$(gh release view "$TAG" --json isDraft,assets --jq '{d: .isDraft, n: [.assets[].name] | sort | join(",")}')"
+          echo "$state"
+          if [ "$(jq -r .d <<<"$state")" != true ]; then
+            echo "::error::$TAG is not a draft"; exit 1
+          fi
+          want="checksums-desktop.txt,sp2p-desktop_darwin_universal.dmg,sp2p-desktop_windows_amd64.exe"
+          if [ "$(jq -r .n <<<"$state")" != "$want" ]; then
+            echo "::error::unexpected release assets"; exit 1
+          fi
+          # Drafts are never Latest; this also guards against the endpoint
+          # returning our tag if the release were somehow published.
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          echo "current Latest: ${latest:-none}"
+          if [ "$latest" = "$TAG" ]; then
+            echo "::error::$TAG is marked Latest; fix with: gh release edit $TAG --latest=false"; exit 1
+          fi
+          case "$latest" in desktop-v*) echo "::error::Latest is a desktop release ($latest)"; exit 1 ;; esac
