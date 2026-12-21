@@ -128,6 +128,47 @@ Environment values false and 0 disable trust.
 .BI \-trusted\-proxies " addresses"
 Comma-separated IP addresses/CIDRs of the actual reverse proxies.
 Forwarded chains are resolved from the trusted side. Do not trust all addresses.
+.SS Native App Links
+All of these are optional and empty by default; the matching well-known files
+then answer 404.
+Invalid values are rejected at startup.
+.TP
+.BI \-apple\-app\-ids " ids"
+Comma-separated Apple app IDs
+.RI ( TEAMID.bundle.id ,
+e.g.
+.IR ABCDE12345.io.zyno.sp2p )
+served as Universal Links for
+.I /r
+in
+.IR /.well-known/apple-app-site-association .
+.TP
+.BI \-apple\-appclip\-ids " ids"
+Comma-separated App Clip IDs, added to the association file as
+.BR appclips .
+Requires
+.BR \-apple\-app\-ids .
+.TP
+.BI \-apple\-app\-store\-id " id"
+Numeric App Store ID.
+Adds an
+.B apple\-itunes\-app
+Smart App Banner (without an app-argument, so the transfer code never reaches
+the URL) and an App Store link on the receive page.
+.TP
+.BI \-android\-package " name"
+Android application ID for
+.IR /.well-known/assetlinks.json .
+Also used for the Google Play link on the receive page.
+.TP
+.BI \-android\-cert\-sha256 " fingerprints"
+Comma-separated SHA-256 signing certificate fingerprints, each 32
+colon-separated uppercase hex bytes.
+.I assetlinks.json
+is served only when both the package and a fingerprint are set.
+Both files are served as
+.B application/json
+with a one-hour cache.
 .SH ENVIRONMENT
 All flags can be set via environment variables:
 .PP
@@ -150,6 +191,11 @@ Flag	Variable
 \-turn\-ttl	SP2P_TURN_TTL
 \-link\-ttl	SP2P_LINK_TTL
 \-sender\-grace	SP2P_SENDER_GRACE
+\-apple\-app\-ids	SP2P_APPLE_APP_IDS
+\-apple\-appclip\-ids	SP2P_APPLE_APPCLIP_IDS
+\-apple\-app\-store\-id	SP2P_APPLE_APP_STORE_ID
+\-android\-package	SP2P_ANDROID_PACKAGE
+\-android\-cert\-sha256	SP2P_ANDROID_CERT_SHA256
 .TE
 .PP
 Two variables have no flag:

@@ -16,11 +16,12 @@
   <meta property="og:image:alt" content="sp2p — secure peer-to-peer file transfer">
   <meta name="twitter:card" content="summary_large_image">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss: ws:; style-src 'self'">
+  <!--SP2P_APPLE_BANNER-->
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="style.css">
   <script src="theme.js"></script>
 </head>
-<body data-page="receive">
+<body data-page="receive" data-apple-app-store-id="{{SP2P_APPLE_APP_STORE_ID}}" data-android-package="{{SP2P_ANDROID_PACKAGE}}" data-desktop-asset-darwin="{{SP2P_DESKTOP_ASSET_DARWIN}}" data-desktop-asset-windows="{{SP2P_DESKTOP_ASSET_WINDOWS}}">
   <nav class="topbar" aria-label="Site">
     <a class="topbar-mark" href="/" target="_blank" rel="noopener" aria-label="sp2p home">
       <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M8 12l6-5v3.5h4.5a1 1 0 010 2H14V16z"/><path d="M24 20l-6 5v-3.5h-4.5a1 1 0 010-2H18V16z"/></svg>
@@ -67,6 +68,15 @@
             <div class="confirm-file"></div>
             <div class="confirm-size"></div>
             <button class="confirm-btn" type="button">Download in browser (up to 256 MiB)</button>
+            <div class="app-open hidden">
+              <p class="app-get hidden" role="status">This file is over 256 MiB and this browser can't save it to disk. Get the app to receive it.</p>
+              <div class="app-open-row">
+                <a class="app-open-link" href="#" rel="noopener">Open in app</a>
+                <a class="store-badge store-badge-apple hidden" href="#" rel="noopener">App Store</a>
+                <a class="store-badge store-badge-play hidden" href="#" rel="noopener">Google Play</a>
+                <a class="store-badge store-badge-desktop hidden" href="#" rel="noopener">Get the app</a>
+              </div>
+            </div>
             <div class="cmd-head">
               <p class="confirm-or">or receive via terminal</p>
               <div class="cmd-tabs" role="tablist" aria-label="Terminal to receive with" data-auto="platform">

@@ -49,6 +49,7 @@ type Config struct {
 	ConfigDir        string                   // directory for persistent data like ACME certs and resume.key (optional)
 	LinkTTL          time.Duration            // resumable link lifetime (0 = 24h, max 7d)
 	SenderGrace      time.Duration            // how long a waiting session survives without its sender (0 = 10m, max 1h)
+	AppLinks         AppLinksConfig           // Universal Links, App Links and Smart App Banner (all optional)
 }
 
 // Server is the SP2P signaling server.
@@ -78,6 +79,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.SenderGrace < 0 || cfg.SenderGrace > maxSenderGrace {
 		return nil, fmt.Errorf("sender grace must be positive and no greater than one hour")
+	}
+	if err := cfg.AppLinks.normalize(); err != nil {
+		return nil, fmt.Errorf("app links: %w", err)
 	}
 	var proxies []netip.Prefix
 	for _, value := range cfg.TrustedProxies {
@@ -148,6 +152,14 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}
 	webHandler := NewWebHandler(cfg.WebFS, cfg.Version, cfg.BuildTime, cfg.BaseURL)
+	webHandler.SetAppLinks(cfg.AppLinks)
+	if resolver != nil {
+		webHandler.SetDesktopReleases(resolver.LatestDesktopVersion)
+	}
+	wellKnownHandler, err := NewWellKnownHandler(cfg.AppLinks)
+	if err != nil {
+		return nil, fmt.Errorf("app links: %w", err)
+	}
 
 	skillHandler, err := NewSkillHandler(cfg.AgentSkill, cfg.BaseURL)
 	if err != nil {
@@ -190,6 +202,9 @@ func New(cfg Config) (*Server, error) {
 
 	// Agent Skills discovery (current and legacy well-known layouts).
 	skillHandler.Register(mux)
+
+	// Universal Links / App Links association files (404 unless configured).
+	wellKnownHandler.Register(mux)
 
 	// Root: curl gets send bootstrap script, browser gets send UI.
 	// Non-root paths are served as static assets from the embedded web UI

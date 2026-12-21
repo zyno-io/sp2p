@@ -496,10 +496,28 @@ When TLS is active and `-addr` is not set, the server listens on `:443`.
 | `-turn-ttl` | `SP2P_TURN_TTL` | `5m` | Lifetime of ephemeral TURN credentials, at most 1h |
 | `-link-ttl` | `SP2P_LINK_TTL` | `24h` | Lifetime of resumable share links, at most 168h |
 | `-sender-grace` | `SP2P_SENDER_GRACE` | `10m` | How long the server keeps a session after its sender's socket drops, at most 1h; the sender can still re-create the same link ID with its token until `-link-ttl` expires |
+| `-apple-app-ids` | `SP2P_APPLE_APP_IDS` | | Comma-separated Apple app IDs (`TEAMID.bundle`) for Universal Links; empty serves 404 |
+| `-apple-appclip-ids` | `SP2P_APPLE_APPCLIP_IDS` | | Comma-separated App Clip IDs for the association file |
+| `-apple-app-store-id` | `SP2P_APPLE_APP_STORE_ID` | | Numeric App Store ID; enables the iOS Smart App Banner and an App Store link on `/r` |
+| `-android-package` | `SP2P_ANDROID_PACKAGE` | | Android package name for App Links (also the Google Play link on `/r`) |
+| `-android-cert-sha256` | `SP2P_ANDROID_CERT_SHA256` | | Comma-separated signing-certificate SHA-256 fingerprints (32 colon-separated uppercase hex bytes) |
 | | `SP2P_RESUME_KEY` | | Base64 32-byte key for resume tokens; overrides `<config-dir>/resume.key` (no flag) |
 | | `SP2P_RESUME_KEY_PREV` | | Previous key, still accepted for verification during rotation (no flag) |
 | `-turn-username` | `SP2P_TURN_USERNAME` | | TURN static username (mutually exclusive with `-turn-secret`) |
 | `-turn-password` | `SP2P_TURN_PASSWORD` | | TURN static password (mutually exclusive with `-turn-secret`) |
+
+### Universal Links / App Links
+
+The native apps can claim your server's `/r` links. This is off unless you configure it, and `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json` answer 404 until you do.
+
+- **Apple**: set `-apple-app-ids` (and `-apple-appclip-ids` for a Clip) to your `TEAMID.bundle` IDs. The app needs the Associated Domains entitlement `applinks:<your host>`. Set `-apple-app-store-id` to add a Smart App Banner and App Store link.
+- **Android**: set `-android-package` and `-android-cert-sha256` to the app's signing certificate fingerprint(s). The app's intent filter must use `android:autoVerify="true"` for your host.
+- **Cloudflare**: Bot Fight Mode must not challenge `/.well-known/*`. Apple's and Google's verifiers cannot solve a challenge, so skip it for that path (a WAF skip rule) and serve the files without redirects.
+- **Verify**: `swcutil dl -d <your host>` on macOS, and `adb shell pm verify-app-links --re-verify <package>` then `adb shell pm get-app-links <package>` on Android.
+
+**Custom-scheme caveat**: the website's "Open in app" button uses `sp2p://` on iOS, macOS and Windows. That scheme is unverified: another installed app could register it and receive the code when the user taps the button. On Android the intent's `package=` pins the app. Verified https links (the Universal Links flags above) are the stronger path for links opened outside Safari.
+
+The fragment (`#code`) is never sent to the server and the website's "Open in app" button builds its link from the in-memory code. Link previews therefore never see a transfer code.
 
 ### Proxy, container, and relay migration
 
