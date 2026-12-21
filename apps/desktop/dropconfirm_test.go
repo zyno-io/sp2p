@@ -23,21 +23,47 @@ func TestDropPromptSingle(t *testing.T) {
 	}
 }
 
-func TestDropPromptCapsAndEscapes(t *testing.T) {
+func TestDropPromptListsEveryPathEscaped(t *testing.T) {
 	var paths []string
-	for i := 0; i < 7; i++ {
-		paths = append(paths, filepath.FromSlash(fmt.Sprintf("/data/f%d", i)))
+	for i := 0; i < maxDropItems; i++ {
+		paths = append(paths, filepath.FromSlash(fmt.Sprintf("/data/f%02d", i)))
 	}
 	paths[0] = filepath.FromSlash("/data/a\u202Etxt.exe")
 	title, msg := dropPrompt(paths, "")
-	if title != "Send these 7 items?" {
+	if title != fmt.Sprintf("Send these %d items?", maxDropItems) {
 		t.Fatalf("title = %q", title)
 	}
 	if strings.ContainsRune(msg, '\u202E') || !strings.Contains(msg, `\u202e`) {
 		t.Fatalf("bidi override not escaped: %q", msg)
 	}
-	if strings.Contains(msg, "f5") || !strings.Contains(msg, "…and 2 more") {
-		t.Fatalf("list not capped at %d: %q", maxDropPathsShown, msg)
+	for _, p := range paths[1:] {
+		if !strings.Contains(msg, p+"\n") {
+			t.Fatalf("message hides %q: %q", p, msg)
+		}
+	}
+}
+
+func TestCheckDrop(t *testing.T) {
+	root := t.TempDir() // absolute on every OS, drive letter included
+	abs := root + string(filepath.Separator) + filepath.FromSlash("x/../y")
+	got, problem := checkDrop([]string{abs})
+	if problem != "" || len(got) != 1 || got[0] != filepath.Join(root, "y") {
+		t.Fatalf("checkDrop(abs) = %q, %q", got, problem)
+	}
+	for _, bad := range [][]string{{"."}, {".ssh"}, {abs, "rel/x"}} {
+		if got, problem := checkDrop(bad); problem == "" || got != nil {
+			t.Errorf("checkDrop(%q) accepted a relative path: %q", bad, got)
+		}
+	}
+	many := make([]string, maxDropItems+1)
+	for i := range many {
+		many[i] = filepath.Join(root, fmt.Sprintf("f%d", i))
+	}
+	if got, problem := checkDrop(many); problem == "" || got != nil {
+		t.Errorf("checkDrop accepted %d items", len(many))
+	}
+	if _, problem := checkDrop(many[:maxDropItems]); problem != "" {
+		t.Errorf("checkDrop refused %d items: %s", maxDropItems, problem)
 	}
 }
 
