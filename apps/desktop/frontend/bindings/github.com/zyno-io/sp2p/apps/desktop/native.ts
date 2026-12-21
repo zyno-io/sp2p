@@ -5,9 +5,10 @@
  * Native is bound to JavaScript next to the service's UI facade. Everything
  * that needs the OS (pickers, clipboard, the file manager) lives here, and all
  * of it goes by opaque IDs: the bound methods never take a path or return
- * clipboard text. Limit (F12): Wails' own runtime also lets page script
- * forge a window file drop or read the clipboard, so this relies on the CSP
- * and on rendering data with textContent to keep script out of the webview.
+ * clipboard text. Wails' own runtime also lets page script forge a window file
+ * drop and call its Clipboard and Dialog objects (F12): drops are confirmed in
+ * a native dialog (dropconfirm.go) and those runtime objects are refused
+ * (runtimeguard.go). The CSP and textContent rendering still keep script out.
  * @module
  */
 
