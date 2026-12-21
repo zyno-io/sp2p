@@ -622,8 +622,17 @@ jobs:
             if (-not (Get-Item "env:$n" -ErrorAction SilentlyContinue).Value) { throw "$n is required when AZURE_TENANT_ID is set" }
           }
           $pkg = Join-Path $env:RUNNER_TEMP 'tsc'
-          nuget install Microsoft.Trusted.Signing.Client -OutputDirectory $pkg -NonInteractive
+          # Pinned version and package hash: the DLL runs inside signtool with the
+          # Azure client secret in the environment. The SHA-512 is of the
+          # nupkg from api.nuget.org (v3-flatcontainer, 1.0.95), computed locally
+          # with sha512 over the downloaded file. Bump both together.
+          $tscVersion = '1.0.95'
+          $tscSha512 = 'b934676d64a0d5a819521f09e5ba895e126be0b67d773b3a5f2f4f3712b8c80f6e6e91ae3eaef56f3d4064c9a22acfc755b41cdcd50286d18c55ec6a9ae57e90'
+          nuget install Microsoft.Trusted.Signing.Client -Version $tscVersion -OutputDirectory $pkg -NonInteractive
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $nupkg = Join-Path $pkg "Microsoft.Trusted.Signing.Client.$tscVersion\Microsoft.Trusted.Signing.Client.$tscVersion.nupkg"
+          $got = (Get-FileHash -Algorithm SHA512 $nupkg).Hash.ToLowerInvariant()
+          if ($got -ne $tscSha512) { throw "Microsoft.Trusted.Signing.Client $tscVersion hash mismatch: $got" }
           $dlib = (Get-ChildItem $pkg -Recurse -Filter Azure.CodeSigning.Dlib.dll | Where-Object FullName -like '*x64*' | Select-Object -First 1).FullName
           $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object FullName -like '*\x64\*' | Sort-Object FullName | Select-Object -Last 1).FullName
           $meta = Join-Path $env:RUNNER_TEMP 'metadata.json'

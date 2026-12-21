@@ -91,6 +91,10 @@ which reuses the `apps-desktop.yml` build jobs). The workflow builds with
 if it points at a release without CLI assets. The workflow creates the draft
 with `--latest=false` and fails if the release is Latest. Do not publish from
 the web UI without unchecking "Set as the latest release".
+As a safety net, `desktop-release-guard.yml` runs when a release is published or
+edited and, if Latest is a `desktop-v*` tag, makes the newest published `v*` CLI
+release Latest again (seconds to a minute of exposure). It is a backstop, not the
+publish path; you can also run it by hand from the Actions tab.
 
 Optional repository secrets (signing steps are skipped when absent):
 

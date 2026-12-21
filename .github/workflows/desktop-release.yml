@@ -16,7 +16,7 @@ permissions:
 
 # Separate from release.yml's sp2p-production-deploy group: no deploy coupling.
 concurrency:
-  group: sp2p-desktop-release
+  group: sp2p-desktop-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -59,6 +59,8 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      # No checkout in this job, so gh needs the repo explicitly.
+      GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.parse.outputs.version }}
       # Booleans only (never the secret values), for the release notes.
