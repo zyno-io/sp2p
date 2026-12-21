@@ -67,6 +67,8 @@ struct TransferState: Equatable {
     var durationMs: Int64 = 0
     var error: ErrorInfo?
     var host = ""
+    /// Status before a relay prompt, restored when it is answered or withdrawn.
+    var statusBeforeRelay: Status?
 
     /// Connecting or transferring: the screen should stay awake and the app open.
     var isActive: Bool {
@@ -74,6 +76,21 @@ struct TransferState: Equatable {
         case .waiting, .connecting, .approval, .relay, .transferring: return true
         default: return false
         }
+    }
+
+    /// Leaves the relay card for the status it interrupted (connecting if unknown).
+    mutating func restoreAfterRelay() {
+        guard status == .relay else { return }
+        let prev = statusBeforeRelay
+        status = (prev == nil || prev == .relay) ? .connecting : prev!
+        statusBeforeRelay = nil
+    }
+
+    /// The user accepted the approval prompt: the core sends no close event.
+    mutating func approvalAccepted() {
+        guard status == .approval else { return }
+        status = .connecting
+        approval = nil
     }
 
     mutating func apply(_ event: SP2PEvent) {
@@ -108,11 +125,14 @@ struct TransferState: Equatable {
         case .progress(let d, let t):
             done = d
             total = t
-            if status != .approval && status != .relay { status = .transferring }
+            // Data flowing means any answered approval is over; only a pending
+            // relay prompt keeps its card.
+            if status != .relay { status = .transferring }
         case .relayPrompt:
+            if status != .relay { statusBeforeRelay = status }
             status = .relay
         case .relayPromptClosed:
-            if status == .relay { status = .connecting }
+            restoreAfterRelay()
         case .rearm(_, let attempt, let max):
             rearm = Rearm(attempt: attempt, max: max)
             status = .waiting

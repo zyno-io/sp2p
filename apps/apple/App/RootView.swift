@@ -25,6 +25,8 @@ struct RootView: View {
                     }
                 }
                 .padding()
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(model.fakeName.map { "fake-\($0)" } ?? "root")
             }
             .scrollBounceBehavior(.basedOnSize)
             .background(Color(.systemGroupedBackground))

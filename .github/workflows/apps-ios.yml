@@ -28,12 +28,6 @@ concurrency:
   group: apps-ios-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # The simulator runtime the runner image ships. The plan targets an
-  # iPhone 17; macos-15 images carry iPhone 16-era simulators, so this is the
-  # newest device name that exists there. Raise it with the runner image.
-  SIM_DESTINATION: platform=iOS Simulator,name=iPhone 16
-
 jobs:
   ios:
     runs-on: macos-15
@@ -46,23 +40,45 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      # macos-15 defaults to Xcode 16.4; 26.3 is the newest on the image (the
+      # app needs nothing newer than iOS 17 APIs) and ships iPhone 17 simulators.
+      # xcresulttool's `export attachments` exists since Xcode 16.
+      - name: Select Xcode 26.3
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          xcodebuild -version
       - name: Install xcodegen
         run: brew install xcodegen
       - name: Build Appcore.xcframework and generate the project
+        timeout-minutes: 25
         run: apps/apple/scripts/build.sh "0.1.0-ci.${GITHUB_SHA::8}"
-      - name: Build the app
+      - name: Pick and boot a simulator
+        run: |
+          UDID="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devs = [d for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["isAvailable"]]
+          phones = [d for d in devs if d["name"].startswith("iPhone")]
+          pick = next((d for d in phones if d["name"] == "iPhone 17"), phones[0])
+          print(pick["udid"])
+          ')"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl list devices available | grep "$UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Build the app and tests
+        timeout-minutes: 25
         working-directory: apps/apple
         run: |
-          xcodebuild build -project SP2P.xcodeproj -scheme SP2P \
-            -destination "$SIM_DESTINATION" -derivedDataPath build/dd \
+          xcodebuild build-for-testing -project SP2P.xcodeproj -scheme SP2P \
+            -destination "id=$SIM_UDID" -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=NO
       - name: Test (SP2PKit unit tests and screenshot UI tests)
+        timeout-minutes: 20
         working-directory: apps/apple
         run: |
-          xcodebuild test -project SP2P.xcodeproj -scheme SP2P \
-            -destination "$SIM_DESTINATION" -derivedDataPath build/dd \
-            -resultBundlePath build/test.xcresult \
-            CODE_SIGNING_ALLOWED=NO
+          xcodebuild test-without-building -project SP2P.xcodeproj -scheme SP2P \
+            -destination "id=$SIM_UDID" -derivedDataPath build/dd \
+            -resultBundlePath build/test.xcresult
       - name: Export screenshots
         if: always()
         run: |

@@ -34,6 +34,9 @@ final class ScreenshotTests: XCTestCase {
         ]
         app.launch()
         XCTAssertTrue(app.navigationBars["SP2P"].waitForExistence(timeout: 20), "\(state)-\(mode): app did not appear")
+        XCTAssertTrue(
+            app.descendants(matching: .any)["fake-\(state)"].waitForExistence(timeout: 10),
+            "\(state)-\(mode): fake state root did not appear")
         // Let layout and animations settle.
         Thread.sleep(forTimeInterval: 0.8)
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Every transfer state, send or receive.
 struct TransferCard: View {
@@ -171,7 +172,10 @@ struct WaitingCard: View {
                     .primaryAction()
                 }
                 Button(copied ? "Copied" : "Copy link") {
-                    UIPasteboard.general.string = transfer.shareURL
+                    // The link is a secret: let the pasteboard drop it when the link expires.
+                    var options: [UIPasteboard.OptionsKey: Any] = [:]
+                    if let e = transfer.expiresAt { options[.expirationDate] = e }
+                    UIPasteboard.general.setItems([[UTType.plainText.identifier: transfer.shareURL]], options: options)
                     copied = true
                 }
                 Button("Stop sharing", role: .destructive) { model.cancel() }

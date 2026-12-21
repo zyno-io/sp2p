@@ -18,6 +18,8 @@ final class AppModel {
     private(set) var updateAvailable: String?
     let clock: AppClock
     let isFake: Bool
+    /// The fake state shown, for the UI tests' accessibility identifier.
+    let fakeName: String?
 
     private let client: SP2PClient
     private var link: SP2PLink?
@@ -33,10 +35,12 @@ final class AppModel {
         client = SP2PClient(configuration: config)
         if let fakeState, let s = FakeData.screen(named: fakeState) {
             isFake = true
+            fakeName = fakeState
             clock = .fixed
             screen = s
         } else {
             isFake = false
+            fakeName = nil
             clock = .live
         }
     }
@@ -147,6 +151,8 @@ final class AppModel {
 
     func startSend(urls: [URL]) {
         guard !isFake, !urls.isEmpty else { return }
+        // A link may have arrived while the picker was open.
+        guard case .home = screen else { return }
         notice = nil
         var t = TransferState(kind: .send, status: .preparing)
         t.name = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) items"
@@ -166,8 +172,23 @@ final class AppModel {
         transfer?.cancel()
     }
 
-    func approve(_ allow: Bool) { transfer?.approve(allow) }
-    func answerRelay(_ allow: Bool) { transfer?.answerRelay(allow) }
+    func approve(_ allow: Bool) {
+        transfer?.approve(allow)
+        // Accepting has no close event from the core; a decline ends the
+        // transfer with an error that replaces the card.
+        if allow { updateTransfer { $0.approvalAccepted() } }
+    }
+
+    func answerRelay(_ allow: Bool) {
+        transfer?.answerRelay(allow)
+        updateTransfer { $0.restoreAfterRelay() }
+    }
+
+    private func updateTransfer(_ f: (inout TransferState) -> Void) {
+        guard case .transfer(var t) = screen else { return }
+        f(&t)
+        screen = .transfer(t)
+    }
 
     /// Leaves a finished or failed screen (and abandons a running transfer).
     func dismiss() {
