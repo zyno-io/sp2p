@@ -10,6 +10,7 @@ import only this package.
 | Call | Purpose |
 |---|---|
 | `CoreVersion()` | Module version (`-X github.com/zyno-io/sp2p/appcore.version=...`, else `dev`) |
+| `SafeText(s)` | Escapes control, format (bidi overrides included) and line-separator characters for display of text the app did not write (file names, paths) |
 | `NewOptions()` | `ServerURL`, `ClientApp` (`desktop`/`ios`/`android`), `ClientVersion`, `CacheDir`, `AllowRelay`, `Parallel`; `SetTransport("auto"\|"tcp"\|"webrtc")` forces a connection lane (tests and diagnostics; invalid value is `invalid_request`) |
 | `ParseLink(input, defaultServer)` | https, `sp2p://` and bare `id-seed` links |
 | `FetchPreview(opts, link)` | Name, size, folder flag, file count (20 s timeout) |

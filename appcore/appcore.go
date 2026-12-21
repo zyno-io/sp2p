@@ -22,6 +22,7 @@ import (
 	"github.com/zyno-io/sp2p/internal/conn"
 	"github.com/zyno-io/sp2p/internal/flow"
 	"github.com/zyno-io/sp2p/internal/link"
+	"github.com/zyno-io/sp2p/internal/safetext"
 	"github.com/zyno-io/sp2p/internal/semver"
 	"github.com/zyno-io/sp2p/internal/signal"
 )
@@ -39,6 +40,12 @@ const previewTimeout = 20 * time.Second
 // unparsable, so IsNewerVersion("0.0.0", v) also tells whether v is a usable
 // version at all. Apps use it to keep the highest version they were told about.
 func IsNewerVersion(current, candidate string) bool { return semver.IsNewer(current, candidate) }
+
+// SafeText escapes control, format (including bidi overrides) and
+// line-separator characters so text the app did not write, such as a file
+// name or path, can be shown without being able to reorder or hide its
+// characters. Ordinary Unicode is kept.
+func SafeText(s string) string { return safetext.Sanitize(s) }
 
 // CoreVersion returns the version of the core module ("dev" if unset).
 func CoreVersion() string { return version }

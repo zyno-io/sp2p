@@ -1407,3 +1407,12 @@ func TestWrongCodeFailsFast(t *testing.T) {
 	}
 	sender.Cancel()
 }
+
+func TestSafeTextEscapesBidiAndControl(t *testing.T) {
+	if got, want := SafeText("a\u202Etxt.exe\n"), `a\u202etxt.exe\u000a`; got != want {
+		t.Fatalf("SafeText = %q, want %q", got, want)
+	}
+	if got := SafeText("résumé 写真.pdf"); got != "résumé 写真.pdf" {
+		t.Fatalf("SafeText changed ordinary text: %q", got)
+	}
+}
