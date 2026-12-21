@@ -216,6 +216,8 @@ body.desktop input, body.desktop code, body.desktop .dest-path {
 .card .legacy-warning { padding: 0.6rem 0.85rem; }
 .error-message .error-text { font-weight: 600; }
 .error-message .error-detail { margin-top: 0.2rem; font-size: 0.8rem; opacity: 0.85; overflow-wrap: anywhere; }
+.error-message .error-detail summary { cursor: pointer; width: fit-content; list-style-position: inside; }
+.error-message .error-detail p { margin-top: 0.2rem; font-family: var(--font-mono); }
 .card .status-text { font-size: 0.9rem; }
 
 .dest-row { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; font-size: 0.88rem; }

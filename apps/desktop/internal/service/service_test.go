@@ -3,6 +3,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -169,7 +170,7 @@ func TestFinalStateIsImmutableAndDismissRules(t *testing.T) {
 	fh.ls.OnProgress(5, 10)
 	fh.ls.OnComplete(10, 7, "/saved/a")
 	fh.ls.OnProgress(1, 10)
-	fh.ls.OnError("network", "late")
+	fh.ls.OnError("network", "late", "")
 	fh.ls.OnApprovalNeeded("x", 1, false, 1)
 	tr := h.waitTransfer(tid, StatusDone)
 	if tr.Done != 10 || tr.ErrorCode != "" || tr.Approval != nil || tr.SavedPath != "/saved/a" || tr.DurationMs != 7 {
@@ -254,7 +255,7 @@ func TestApprovalFlow(t *testing.T) {
 	}
 
 	// A decline ends with the core's declined error.
-	fh.ls.OnError(appcore.CodeDeclined, "you declined the transfer")
+	fh.ls.OnError(appcore.CodeDeclined, appcore.Message(appcore.CodeDeclined), "")
 	tr = h.waitTransfer(tid, StatusFailed)
 	if tr.ErrorCode != appcore.CodeDeclined || tr.ErrorMessage != "You declined the transfer." {
 		t.Fatalf("declined: %+v", tr)
@@ -532,7 +533,7 @@ func TestShutdownCancelsAndWaits(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 		time.Sleep(20 * time.Millisecond)
-		fh.ls.OnError(appcore.CodeCancelled, "cancelled")
+		fh.ls.OnError(appcore.CodeCancelled, "cancelled", "")
 	}()
 	start := time.Now()
 	h.s.Shutdown(2 * time.Second)
@@ -576,23 +577,42 @@ func TestFrontendReadyIsReportedOnce(t *testing.T) {
 	}
 }
 
-func TestErrorCopyCoversEveryCoreCode(t *testing.T) {
-	for _, c := range []string{
-		appcore.CodeInvalidLink, appcore.CodeInvalidRequest, appcore.CodeSenderOffline, appcore.CodePreviewUnavailable,
-		appcore.CodePreviewInvalid, appcore.CodeLinkExpired, appcore.CodeLinkClosed, appcore.CodeDeclined,
-		appcore.CodePeerDeclined, appcore.CodePeerLeft, appcore.CodeWrongCode, appcore.CodeTransferDetailsChange,
-		appcore.CodeRelayDenied, appcore.CodeTooLarge, appcore.CodeCancelled, appcore.CodeNetwork, appcore.CodeInternal,
-		CodeStalePreview, CodeInvalidState, CodeInvalidDestination, CodeNotFound, CodeTooMany,
-	} {
+func TestErrorCopy(t *testing.T) {
+	for _, c := range []string{CodeStalePreview, CodeInvalidState, CodeInvalidDestination, CodeNotFound, CodeTooMany} {
 		if _, ok := errorCopy[c]; !ok {
 			t.Errorf("no copy for %q", c)
 		}
 	}
-	if got := copyFor(appcore.CodeProtocol, "ask them to update"); got != "ask them to update" {
-		t.Errorf("protocol copy = %q", got)
+	if got := copyFor(appcore.CodePeerLeft); got != appcore.Message(appcore.CodePeerLeft) {
+		t.Errorf("core code copy = %q", got)
 	}
-	if got := copyFor("something_new", ""); got != "Something went wrong." {
+	if got := copyFor("something_new"); got != "Something went wrong." {
 		t.Errorf("unknown code copy = %q", got)
+	}
+}
+
+func TestErrorTexts(t *testing.T) {
+	// An appcore error: its message is shown, its detail kept apart.
+	_, perr := appcore.ParseLink("not a link", "https://sp2p.io")
+	msg, detail := errorTexts(perr, appcore.ErrorCode(perr))
+	if msg != appcore.Message(appcore.CodeInvalidLink) || detail == "" || detail == msg {
+		t.Errorf("appcore error: %q / %q", msg, detail)
+	}
+	// Anything else: the code's copy, with the raw text as detail.
+	msg, detail = errorTexts(errors.New("boom"), appcore.CodeNetwork)
+	if msg != appcore.Message(appcore.CodeNetwork) || detail != "boom" {
+		t.Errorf("foreign error: %q / %q", msg, detail)
+	}
+}
+
+func TestListenerErrorKeepsMessageAndDetail(t *testing.T) {
+	h := newHarness(t)
+	id, _ := h.s.SendPaths([]string{"/x/a"}, SrcDrop)
+	fh := h.core.lastHandle()
+	fh.ls.OnError(appcore.CodeNetwork, "Network problem. Check your connection.", "dial tcp: refused")
+	tr := h.waitTransfer(id, StatusFailed)
+	if tr.ErrorMessage != "Network problem. Check your connection." || tr.ErrorDetail != "dial tcp: refused" {
+		t.Fatalf("message %q, detail %q", tr.ErrorMessage, tr.ErrorDetail)
 	}
 }
 

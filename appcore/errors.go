@@ -36,18 +36,86 @@ const (
 	CodeInternal              = "internal"
 )
 
-// coreError is the error type returned by this package. Its message never
-// contains the transfer seed.
+// messages is the user-facing sentence for each code: what Error() and
+// Listener.OnError's message say. Apps may show them as they are, or key
+// their own copy off the code.
+var messages = map[string]string{
+	CodeInvalidLink:           "That isn't a valid sp2p link or code.",
+	CodeInvalidRequest:        "Something went wrong.",
+	CodeSenderOffline:         "The sender isn't connected. Ask them to open sp2p.",
+	CodePreviewUnavailable:    "No preview is available. You can still accept.",
+	CodePreviewInvalid:        "The code doesn't match. Check the link.",
+	CodeLinkExpired:           "This link has expired or was closed.",
+	CodeLinkClosed:            "This link has expired or was closed.",
+	CodeDeclined:              "You declined the transfer.",
+	CodePeerDeclined:          "The other side declined.",
+	CodePeerLeft:              "The other side disconnected.",
+	CodeWrongCode:             "The code doesn't match. Check the link.",
+	CodeTransferDetailsChange: "The incoming transfer doesn't match the preview, so it was stopped.",
+	CodeRelayDenied:           "No direct connection was possible and the relay wasn't allowed.",
+	CodeTooLarge:              "Not enough free space, or the transfer is over the size limit.",
+	CodeCancelled:             "Cancelled.",
+	CodeNetwork:               "Network problem. Check your connection.",
+	CodeProtocol:              "The transfer failed a safety check and was stopped.",
+	CodeInternal:              "Something went wrong.",
+}
+
+// Messages for specific causes that say more than the code's sentence.
+const (
+	msgVersionMismatch = "The other side uses an incompatible version of sp2p. One of you needs to update."
+	msgOldSender       = "The sender uses an older version of sp2p that can't be trusted with this transfer. Ask them to update."
+	msgFolderToFile    = "This transfer is a folder, so it can't be saved as a single file."
+)
+
+// coreError is the error type returned by this package. Its message is the
+// user-facing sentence; detail is the technical cause for logs and
+// diagnostics. Neither contains the transfer seed.
 type coreError struct {
-	code string
-	msg  string
-	err  error
+	code   string
+	msg    string
+	detail string
+	err    error
 }
 
 func (e *coreError) Error() string { return e.msg }
 func (e *coreError) Unwrap() error { return e.err }
 
-func newError(code, msg string) *coreError { return &coreError{code: code, msg: msg} }
+// newError makes an error with the code's user-facing sentence and a
+// technical detail.
+func newError(code, detail string) *coreError {
+	return &coreError{code: code, msg: message(code), detail: detail}
+}
+
+// newUserError makes an error whose message is a specific user-facing
+// sentence. detail is kept for diagnostics.
+func newUserError(code, msg, detail string) *coreError {
+	return &coreError{code: code, msg: msg, detail: detail}
+}
+
+// Message returns the user-facing sentence for an error code: the same text
+// an error with that code carries. An unknown code gets the generic sentence.
+func Message(code string) string { return message(code) }
+
+// message returns the user-facing sentence for a code.
+func message(code string) string {
+	if m, ok := messages[code]; ok {
+		return m
+	}
+	return messages[CodeInternal]
+}
+
+// ErrorDetail returns the technical cause of an error returned by this
+// package, for logs and diagnostics: never as the main message, though an app
+// may offer it behind a "Details" disclosure. It is "" when there is none or
+// when the error did not come from this package. It never contains
+// the transfer seed, but may contain file paths and server addresses.
+func ErrorDetail(err error) string {
+	var ce *coreError
+	if errors.As(err, &ce) {
+		return ce.detail
+	}
+	return ""
+}
 
 // ErrorCode returns the stable code for an error returned by this package, or
 // "" if the error did not come from it.
@@ -67,14 +135,19 @@ func mapError(err error, cancelled bool) *coreError {
 		return nil
 	}
 	if cancelled {
-		return &coreError{code: CodeCancelled, msg: "transfer cancelled", err: err}
+		return &coreError{code: CodeCancelled, msg: message(CodeCancelled), err: err}
 	}
 	var ce *coreError
 	if errors.As(err, &ce) {
 		return ce
 	}
 	code := classify(err)
-	return &coreError{code: code, msg: err.Error(), err: err}
+	msg := message(code)
+	var se *signal.ServerError
+	if errors.As(err, &se) && se.Code == signal.ErrCodeVersionMismatch {
+		msg = msgVersionMismatch
+	}
+	return &coreError{code: code, msg: msg, detail: err.Error(), err: err}
 }
 
 func classify(err error) string {

@@ -151,7 +151,7 @@ func (r *SendRequest) prepare(ctx context.Context) (*transfer.Metadata, io.Reade
 		}
 		meta, reader, cleanup, err := flow.PrepareInputContext(ctx, r.paths, "", false)
 		if err != nil {
-			return nil, nil, nil, &coreError{code: CodeInvalidRequest, msg: err.Error(), err: err}
+			return nil, nil, nil, &coreError{code: CodeInvalidRequest, msg: message(CodeInvalidRequest), detail: err.Error(), err: err}
 		}
 		if r.name != "" {
 			meta.Name = r.name
@@ -206,7 +206,7 @@ func (r *SendRequest) prepareEntries(ctx context.Context) (*transfer.Metadata, i
 	}
 	reader, info, err := archive.NewTarReaderFromEntriesContext(ctx, entries)
 	if err != nil {
-		return nil, nil, nil, &coreError{code: CodeInvalidRequest, msg: err.Error(), err: err}
+		return nil, nil, nil, &coreError{code: CodeInvalidRequest, msg: message(CodeInvalidRequest), detail: err.Error(), err: err}
 	}
 	name := r.name
 	if name == "" {

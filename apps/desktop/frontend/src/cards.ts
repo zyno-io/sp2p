@@ -72,7 +72,14 @@ function errorBlock(message: string, detail: string): HTMLElement {
   const box = el("div", "error-message");
   box.setAttribute("role", "alert");
   box.appendChild(el("p", "error-text", message));
-  if (detail) box.appendChild(el("p", "error-detail", detail));
+  if (detail) {
+    // The technical cause, collapsed: useful when reporting a problem, not
+    // something the user needs to read.
+    const d = el("details", "error-detail");
+    d.appendChild(el("summary", undefined, "Details"));
+    d.appendChild(el("p", undefined, detail));
+    box.appendChild(d);
+  }
   return box;
 }
 

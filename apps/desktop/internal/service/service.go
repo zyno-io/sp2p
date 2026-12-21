@@ -285,14 +285,15 @@ func (s *Service) openLink(input string, src Source) OpenResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return OpenResult{ErrorCode: CodeInvalidState, ErrorMessage: copyFor(CodeInvalidState, "")}
+		return OpenResult{ErrorCode: CodeInvalidState, ErrorMessage: copyFor(CodeInvalidState)}
 	}
 	if perr != nil {
 		code := errorCode(perr)
 		if code == "" {
 			code = appcore.CodeInvalidLink
 		}
-		res := OpenResult{ErrorCode: code, ErrorMessage: copyFor(code, "")}
+		msg, _ := errorTexts(perr, code)
+		res := OpenResult{ErrorCode: code, ErrorMessage: msg}
 		// A link the OS handed us has no input field to show the error in,
 		// so it becomes a card the user can dismiss.
 		if (src == SrcArgv || src == SrcSecondInstance || src == SrcAppleEventURL) && s.openLinkCount() < maxOpenLinks {
@@ -318,7 +319,7 @@ func (s *Service) openLink(input string, src Source) OpenResult {
 		}
 	}
 	if s.openLinkCount() >= maxOpenLinks {
-		return OpenResult{ErrorCode: CodeTooMany, ErrorMessage: copyFor(CodeTooMany, "")}
+		return OpenResult{ErrorCode: CodeTooMany, ErrorMessage: copyFor(CodeTooMany)}
 	}
 	e := &linkEntry{
 		link: l,
@@ -397,10 +398,8 @@ func (s *Service) fetchPreview(e *linkEntry, gen int, pf previewFetch) {
 		} else {
 			e.st.Status = LinkUnavailable
 		}
-		if err != nil {
-			e.st.ErrorDetail = err.Error()
-		}
-		e.st.ErrorCode, e.st.ErrorMessage = code, copyFor(code, e.st.ErrorDetail)
+		msg, detail := errorTexts(err, code)
+		e.st.ErrorCode, e.st.ErrorMessage, e.st.ErrorDetail = code, msg, detail
 	}
 	s.rev++ // PreviewRev is unique to this result
 	e.st.PreviewRev = s.rev
@@ -593,7 +592,8 @@ func (s *Service) attach(t *transferEntry, h handle, err error) {
 		if code == "" {
 			code = appcore.CodeInternal
 		}
-		s.finishLocked(t, StatusFailed, code, err.Error())
+		msg, detail := errorTexts(err, code)
+		s.finishLocked(t, StatusFailed, code, msg, detail)
 		close(t.ready)
 		s.mu.Unlock()
 		s.flush()
@@ -610,7 +610,7 @@ func (s *Service) attach(t *transferEntry, h handle, err error) {
 
 // finishLocked puts an entry into its final state. It is the only place
 // that does, and it runs once.
-func (s *Service) finishLocked(t *transferEntry, status, code, detail string) {
+func (s *Service) finishLocked(t *transferEntry, status, code, message, detail string) {
 	if t.isFinal {
 		return
 	}
@@ -620,8 +620,11 @@ func (s *Service) finishLocked(t *transferEntry, status, code, detail string) {
 	t.st.Signaling = ""
 	if code != "" {
 		t.st.ErrorCode = code
-		t.st.ErrorMessage = copyFor(code, detail)
-		if code != appcore.CodeProtocol && detail != t.st.ErrorMessage {
+		if message == "" {
+			message = copyFor(code)
+		}
+		t.st.ErrorMessage = message
+		if detail != message {
 			t.st.ErrorDetail = detail
 		}
 	}
@@ -964,12 +967,12 @@ func (l *listener) OnComplete(totalBytes, durationMs int64, savedPath string) {
 		t.st.SavedPath = savedPath
 	}
 	t.st.DurationMs = durationMs
-	s.finishLocked(t, StatusDone, "", "")
+	s.finishLocked(t, StatusDone, "", "", "")
 	s.mu.Unlock()
 	s.flush()
 }
 
-func (l *listener) OnError(code, message string) {
+func (l *listener) OnError(code, message, detail string) {
 	s := l.s
 	s.mu.Lock()
 	if l.e.isFinal {
@@ -980,7 +983,7 @@ func (l *listener) OnError(code, message string) {
 	if code == appcore.CodeCancelled {
 		status = StatusCancelled
 	}
-	s.finishLocked(l.e, status, code, message)
+	s.finishLocked(l.e, status, code, message, detail)
 	s.mu.Unlock()
 	s.flush()
 }

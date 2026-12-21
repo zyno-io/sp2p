@@ -18,6 +18,7 @@ import only this package.
 | `NewReceiveRequest()` / `StartReceive` | `OutputDir`, `MaxBytes` (required for streaming senders), `SetApprovedPreview`, or `SetOutputFD` for a single file (the core owns and closes the fd; the request forgets it) |
 | `Transfer` | `Cancel`, `AnswerRelay`, `Approve`, `Await` (Java: `wait` is taken), `Done` |
 | `ErrorCode(err)` | Stable code for errors from this package |
+| `ErrorDetail(err)` / `Message(code)` | Technical cause for logs or a collapsed "Details" (never the main message) / the user-facing sentence for a code |
 
 The exported surface uses only what gomobile can bind: signed ints, `float64`,
 `bool`, `string`, `[]byte`, `error`, exported struct pointers and interfaces
@@ -107,7 +108,13 @@ version than `Options.ClientVersion` (never with an empty `ClientVersion`).
 `declined` (the local user declined), `peer_declined`, `peer_left`,
 `wrong_code` (key confirmation or candidate authentication failed),
 `transfer_details_changed`, `relay_denied`, `too_large`, `cancelled`,
-`network`, `protocol`, `internal`. Messages never contain the seed.
+`network`, `protocol`, `internal`.
+
+`err.Error()` and `OnError`'s `message` are user-facing sentences that can be
+shown as they are (`Message(code)` gives a code's sentence). A few causes get a
+more specific sentence, for example a version mismatch or an older sender. The
+technical cause is separate: `ErrorDetail(err)` and `OnError`'s `detail`, for
+logs or a collapsed "Details" disclosure. Neither ever contains the seed.
 
 ## Build
 

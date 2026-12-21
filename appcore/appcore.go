@@ -126,7 +126,7 @@ type Link struct{ l *link.Link }
 func ParseLink(input, defaultServer string) (*Link, error) {
 	l, err := link.Parse(input, defaultServer)
 	if err != nil {
-		return nil, newError(CodeInvalidLink, err.Error())
+		return nil, &coreError{code: CodeInvalidLink, msg: message(CodeInvalidLink), detail: err.Error(), err: err}
 	}
 	return &Link{l: l}, nil
 }
