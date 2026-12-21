@@ -108,7 +108,8 @@ version than `Options.ClientVersion` (never with an empty `ClientVersion`).
 `declined` (the local user declined), `peer_declined`, `peer_left`,
 `wrong_code` (key confirmation or candidate authentication failed),
 `transfer_details_changed`, `relay_denied`, `too_large`, `cancelled`,
-`network`, `protocol`, `internal`.
+`network`, `storage` (a local file couldn't be read or written: disk full,
+permissions, name taken), `protocol`, `internal`.
 
 `err.Error()` and `OnError`'s `message` are user-facing sentences that can be
 shown as they are (`Message(code)` gives a code's sentence). A few causes get a
