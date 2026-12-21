@@ -91,7 +91,7 @@ func run() int {
 			application.NewService(svc.UI()),
 			application.NewService(native),
 		},
-		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(sub)},
+		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(sub), Middleware: runtimeGuard},
 		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "io.zyno.sp2p",
