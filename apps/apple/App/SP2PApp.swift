@@ -11,7 +11,8 @@ struct SP2PApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                // sp2p://host/r#code, from Camera, Safari or another app.
+                // sp2p://host/r#code and Universal Links (https://sp2p.io/r#code), from
+                // Camera, Safari, Messages or another app. SwiftUI delivers both here.
                 .onOpenURL { model.openLink($0.absoluteString) }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { model.didBecomeActive() }
