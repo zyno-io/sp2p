@@ -15,6 +15,7 @@ struct SP2PApp: App {
                 .onOpenURL { model.openLink($0.absoluteString) }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { model.didBecomeActive() }
+                    if phase == .background { model.didEnterBackground() }
                 }
         }
     }

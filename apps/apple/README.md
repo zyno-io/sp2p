@@ -75,18 +75,21 @@ sockets. There is no mid-transfer resume, so a transfer cannot survive it.
   `UIApplication` background task while a transfer is connecting, waiting on an
   approval or relay answer, transferring, or (send) preparing. That is only a
   short grace period (about 30 s). It ends on every other state and when iOS
-  expires it. If it expires with the transfer still running, a local notification
-  says the transfer is paused and will fail unless SP2P is reopened. If a
+  expires it. When the app enters the background with a transfer active, a local
+  notification is scheduled for just before the grace ends (the app may be
+  suspended before any handler runs); it says the transfer is paused and will
+  fail unless SP2P is reopened, and is removed when the app returns or the
+  transfer ends. If a
   transfer finishes or fails while the app is in the background (within the
   grace), a notice says so. Notification permission is requested the first time
   a transfer goes active, only if undetermined; denied just means no notices.
-- **iOS 26+:** `ContinuedProcessing` submits a `BGContinuedProcessingTask` when a
-  transfer starts in the foreground, so it can keep running with a system
+- **iOS 26+:** `ContinuedProcessing` submits a `BGContinuedProcessingTask` once a
+  transfer is connected or moving data (never while preparing or waiting) and the app is in front, so it can keep running with a system
   progress UI. It needs `BGTaskSchedulerPermittedIdentifiers`
   (`io.zyno.sp2p.transfer.*`, in project.yml), fails quietly if the system
   refuses, and falls back to the grace period. Only APIs in the iOS 26 SDK
   (CI uses Xcode 26.3) may be used there. A send is only started this way if a
-  receiver joins while the app is in front.
+  receiver joins while the app is in front. The system UI shows only a count and size, never names.
 - The screen stays awake (idle timer disabled) while a transfer is active.
 
 ## Fake states (screenshots)

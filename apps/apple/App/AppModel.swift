@@ -44,7 +44,8 @@ final class AppModel {
         if let s = UserDefaults.standard.string(forKey: "SP2PServer"), !s.isEmpty { config.serverURL = s }
         client = SP2PClient(configuration: config)
         let fake = fakeState.flatMap { FakeData.screen(named: $0) } != nil
-        grace = fake ? nil : BackgroundGrace(host: UIApplication.shared, notifier: SystemNotifier())
+        let grace = fake ? nil : BackgroundGrace(host: UIApplication.shared, notifier: SystemNotifier())
+        self.grace = grace
         if UserDefaults.standard.string(forKey: "SP2PFakeState") == nil { SendStaging.purgeStale() }
         if let fakeState, let s = FakeData.screen(named: fakeState) {
             isFake = true
@@ -56,6 +57,7 @@ final class AppModel {
             fakeName = nil
             clock = .live
         }
+        continued.onExpire = { [weak grace] in grace?.continuedExpired() }
     }
 
     /// The scene went to the foreground: clear stale notices, allow a new grace period.
@@ -340,22 +342,14 @@ final class AppModel {
     /// iOS 26 continued task) as the screen changes.
     private func syncBackground(from old: Screen) {
         guard let grace, !isFake else { return }
-        let wasHeld = BackgroundGrace.holds(old)
-        let held = BackgroundGrace.holds(screen)
         grace.continuedActive = continued.isRunning
         grace.update(from: old, to: screen)
-        guard case .transfer(let t) = screen else {
-            if wasHeld { continued.end(success: false) }
-            return
-        }
-        if held && !wasHeld && !UIApplication.shared.isInBackground {
-            continued.onExpire = { [weak grace] in grace?.continuedActive = false }
-            continued.start(
-                title: t.kind == .send ? "Sending with SP2P" : "Receiving with SP2P",
-                subtitle: t.name)
-        }
-        if held, t.total > 0 { continued.update(fraction: Double(t.done) / Double(t.total)) }
-        if !held { continued.end(success: t.status == .done) }
+        continued.sync(screen, inBackground: UIApplication.shared.isInBackground)
+        grace.continuedActive = continued.isRunning
+    }
+
+    func didEnterBackground() {
+        grace?.didEnterBackground()
     }
 
     /// Keep the screen on only while a transfer needs the app open.
