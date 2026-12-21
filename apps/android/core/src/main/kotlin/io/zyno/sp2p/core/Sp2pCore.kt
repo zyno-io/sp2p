@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import java.io.File
 
 /**
@@ -33,18 +34,24 @@ class Sp2pCore(private val clientVersion: String, private val serverUrl: String 
      */
     suspend fun fetchPreview(link: Sp2pLink): Sp2pPreview = coroutineScope {
         val fetch = Appcore.newPreviewFetch(options(), link.handle)
+        // The child returns a Result so a core "cancelled" error caused by our own
+        // cancellation can never replace the CancellationException.
         val run = async(Dispatchers.IO) {
-            coreCall {
-                val p = fetch.run()
-                Sp2pPreview(p.name, p.size, p.isFolder, p.fileCount, p)
+            runCatching {
+                coreCall {
+                    val p = fetch.run()
+                    Sp2pPreview(p.name, p.size, p.isFolder, p.fileCount, p)
+                }
             }
         }
-        try {
+        val result = try {
             run.await()
         } catch (e: CancellationException) {
             fetch.cancel() // makes the blocked Run return so the scope can finish
             throw e
         }
+        ensureActive()
+        result.getOrThrow()
     }
 
     /**

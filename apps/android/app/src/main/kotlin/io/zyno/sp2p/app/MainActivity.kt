@@ -80,16 +80,21 @@ class MainActivity : ComponentActivity() {
 
     /** `sp2p://` deep links go to Receive; shared files and text go to Send (or Receive, if the text is a link). */
     private fun handle(intent: Intent) {
+        // Relaunching from Recents must not replay the original deep link or share.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         when (intent.action) {
             Intent.ACTION_VIEW -> intent.data?.let { vm.openLink(it.toString()) }
             Intent.ACTION_SEND -> {
                 val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                if (uri != null) vm.startSend(listOf(uri))
+                if (uri != null) {
+                    if (uri.scheme == "content") vm.startSend(listOf(uri))
+                }
                 else intent.getStringExtra(Intent.EXTRA_TEXT)?.let { vm.openLink(it) }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                if (!uris.isNullOrEmpty()) vm.startSend(uris)
+                val safe = uris?.filter { it.scheme == "content" }.orEmpty()
+                if (safe.isNotEmpty()) vm.startSend(safe)
             }
         }
     }

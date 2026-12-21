@@ -47,4 +47,21 @@ class Sp2pSendEntryTest {
         assertFalse(runCatching { e.open() }.isSuccess)
         assertTrue(closed == 1)
     }
+
+    @Test
+    fun openAfterReleaseFailsAndReleaseAfterOpenDoesNotClose() {
+        var closed = 0
+        var opened = 0
+        val a = Sp2pSendEntry("a", 1, 0, openFd = { opened++; 1 }, closeUnopened = { closed++ })
+        a.release()
+        assertFailsWith<java.io.IOException> { a.open() }
+        assertEquals(0, opened)
+        assertEquals(1, closed)
+
+        val b = Sp2pSendEntry("b", 1, 0, openFd = { opened++; 2 }, closeUnopened = { closed++ })
+        b.open()
+        b.release()
+        assertEquals(1, opened)
+        assertEquals(1, closed)
+    }
 }

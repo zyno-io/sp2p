@@ -17,6 +17,8 @@ import io.zyno.sp2p.core.Sp2pTransfer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +87,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Sp2pException) {
+                // A cancelled fetch must never repaint the screen the user moved on to.
+                currentCoroutineContext().ensureActive()
                 // The sender may still be reachable: let the user retry or accept anyway.
                 val soft = e.code in SOFT_PREVIEW_CODES
                 _ui.value = UiState.Link(
@@ -111,6 +115,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
     override fun acceptLink() {
         val l = link ?: return
         val p = preview
+        transfer = null
         // TODO(later slice): save through MediaStore (Downloads/Pictures) instead of app storage.
         val dir = File(getApplication<Application>().getExternalFilesDir(null) ?: getApplication<Application>().filesDir, "Received")
         dir.mkdirs()
@@ -132,6 +137,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
     fun startSend(uris: List<Uri>) {
         if (uris.isEmpty() || isBusy()) return
         job?.cancel()
+        transfer = null
         _ui.value = UiState.Transfer(
             TransferUi(kind = Kind.Send, status = Status.Preparing, fileCount = uris.size.toLong()),
         )
@@ -183,6 +189,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app), Actions {
     }
 
     override fun cancel() {
+        val s = _ui.value
+        if (s is UiState.Transfer && s.transfer.status == Status.Preparing) {
+            // No core transfer yet: stop opening files (the job releases them) and show Cancelled.
+            job?.cancel()
+            _ui.value = UiState.Transfer(s.transfer.copy(status = Status.Cancelled))
+            return
+        }
         transfer?.cancel()
     }
 

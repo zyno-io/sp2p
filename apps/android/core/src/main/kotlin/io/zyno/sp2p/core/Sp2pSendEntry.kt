@@ -8,7 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * One item to send. [openFd] is called by the core at most once, lazily, and
@@ -23,19 +23,23 @@ class Sp2pSendEntry(
     private val openFd: () -> Int,
     private val closeUnopened: () -> Unit = {},
 ) {
-    private val handedOver = AtomicBoolean(false)
-    private val released = AtomicBoolean(false)
+    // One state, one winner: only the side that wins the CAS touches the descriptor.
+    private val state = AtomicInteger(NEW)
 
     internal fun open(): Long {
-        if (released.get() || !handedOver.compareAndSet(false, true)) throw IOException("entry already consumed")
+        if (!state.compareAndSet(NEW, OPENED)) throw IOException("entry already consumed")
         return openFd().toLong()
     }
 
     fun release() {
-        if (!handedOver.get() && released.compareAndSet(false, true)) closeUnopened()
+        if (state.compareAndSet(NEW, RELEASED)) closeUnopened()
     }
 
     companion object {
+        private const val NEW = 0
+        private const val OPENED = 1
+        private const val RELEASED = 2
+
         /**
          * Opens [uri] now, so the grant is used while the app is in the
          * foreground, and keeps the descriptor until the core takes it.
