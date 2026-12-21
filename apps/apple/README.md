@@ -128,9 +128,9 @@ to TestFlight (no review submission). Lane: `fastlane/Fastfile` `beta`
   profile, created by someone with write access to the match repo
   (`fastlane match appstore -a <bundle id>`), and must be added to the
   Fastfile's `provisioningProfiles` map.
-- **Export compliance:** `ITSAppUsesNonExemptEncryption` is unset (owner
-  decision, see `project.yml`), so App Store Connect asks the export-compliance
-  question for every build before it can be tested.
+- **Export compliance:** `ITSAppUsesNonExemptEncryption` is `false` (standard
+  encryption only, exempt), so builds are testable without answering the
+  export-compliance question.
 - **Output:** the IPA and dSYMs are kept as workflow artifacts for 14 days.
 
 ## Fake states (screenshots)
@@ -152,6 +152,5 @@ uploads them as `screenshots-ios-simulator`.
 
 - Photos: no Live Photo pairing (only the original HEIC is sent; `.image` is imported before `.movie`), no per-item
   retry when a library item fails to load.
-- Owner decisions in `project.yml` comments: `ITSAppUsesNonExemptEncryption`,
-  multicast entitlement for mDNS candidates (waiting on Apple approval).
+- Multicast entitlement for mDNS candidates: waiting on Apple approval (see `project.yml`).
 - `ContinuedProcessing` (iOS 26 `BGContinuedProcessingTask`) is unverified on a device; the simulator cannot run it.

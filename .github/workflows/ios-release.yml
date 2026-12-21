@@ -144,5 +144,4 @@ jobs:
             echo "### iOS TestFlight"
             echo
             echo "Version $VERSION (MARKETING_VERSION $MARKETING, build $BUILD)."
-            echo "While App Store Connect processes the build, answer the export-compliance question there."
           } >> "$GITHUB_STEP_SUMMARY"

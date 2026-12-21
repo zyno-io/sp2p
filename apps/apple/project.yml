@@ -47,6 +47,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        # Exempt: only standard encryption (AES-256-GCM, X25519, TLS) for the
+        # user's own transfers. Skips the per-build export-compliance question.
+        ITSAppUsesNonExemptEncryption: false
         # Required by App Store validation; the actual icon is App/Assets.xcassets/AppIcon.
         CFBundleIconName: AppIcon
         # iPhone: the app is portrait + landscape; iPad: all four, so multitasking
@@ -75,10 +78,6 @@ targets:
         # com.apple.developer.networking.multicast entitlement. Apple has not
         # approved it yet; once it is, add it to App/SP2P.entitlements (the
         # simulator is fine without it).
-        # TODO(owner): ITSAppUsesNonExemptEncryption is intentionally unset.
-        # Decide the export-compliance answer (the app uses AES-256-GCM and
-        # X25519) and set it. While unset, every TestFlight build asks the
-        # export-compliance question in App Store Connect before it can be tested.
   SP2PKitTests:
     type: bundle.unit-test
     platform: iOS
