@@ -44,8 +44,11 @@ function Pass([string]$message) {
     $script:results.Add($message)
 }
 
+# Truncates the report. A running app keeps it open for append, so share
+# write access instead of WriteAllText's exclusive open.
 function Reset-Report {
-    [System.IO.File]::WriteAllText($report, '')
+    $fs = [System.IO.File]::Open($report, 'OpenOrCreate', 'Write', 'ReadWrite,Delete')
+    try { $fs.SetLength(0) } finally { $fs.Dispose() }
 }
 
 # Reads the JSON-lines report without holding a lock against the writer.
