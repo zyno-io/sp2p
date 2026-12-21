@@ -5,6 +5,7 @@ package signal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -377,5 +378,107 @@ func TestEnvelope_JSONMarshal(t *testing.T) {
 	}
 	if errMsg.Code != ErrCodeSessionFull {
 		t.Fatalf("code = %s, want session_full", errMsg.Code)
+	}
+}
+
+// A caller canceling its context while its Send is mid-write must not close
+// the shared signaling connection (websocket.Conn.Write would).
+func TestSend_CancelMidWriteKeepsConnection(t *testing.T) {
+	srv, getConn := wsServer(t)
+	defer srv.Close()
+	client := connectClient(t, srv.URL)
+	defer client.Close()
+	srvConn := getConn() // not read yet, so the client's writes back up
+	defer srvConn.CloseNow()
+	srvConn.SetReadLimit(-1)
+
+	big := strings.Repeat("x", 1<<20)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sent := make(chan error, 1)
+	go func() {
+		for {
+			if err := client.Send(ctx, TypeCandidate, &Candidate{Candidate: big}); err != nil {
+				sent <- err
+				return
+			}
+		}
+	}()
+	// Wait until a write is stuck on full socket buffers, then cancel it.
+	time.Sleep(500 * time.Millisecond)
+	cancel()
+	select {
+	case <-client.Done():
+		t.Fatal("canceling a Send closed the signaling connection")
+	case <-time.After(300 * time.Millisecond):
+	}
+	// Drain on the server: the stuck write completes and the loop stops on
+	// the canceled context, not on a closed connection.
+	go func() {
+		for {
+			if _, _, err := srvConn.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-sent:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Send err = %v, want context canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Send did not return after the server drained")
+	}
+	if err := client.Send(context.Background(), TypePong, nil); err != nil {
+		t.Fatalf("Send after cancel: %v", err)
+	}
+}
+
+// A canceled Send whose context has no deadline must not hang on a stalled
+// connection: after cancelWriteGrace it is abandoned, and other Sends proceed.
+func TestSend_CanceledStalledWriteIsBounded(t *testing.T) {
+	old := cancelWriteGrace
+	cancelWriteGrace = 300 * time.Millisecond
+	defer func() { cancelWriteGrace = old }()
+
+	srv, getConn := wsServer(t)
+	defer srv.Close()
+	client := connectClient(t, srv.URL)
+	defer client.Close()
+	srvConn := getConn() // never read: the client's writes stall
+	defer srvConn.CloseNow()
+
+	big := strings.Repeat("x", 1<<20)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sent := make(chan error, 1)
+	go func() {
+		for {
+			if err := client.Send(ctx, TypeCandidate, &Candidate{Candidate: big}); err != nil {
+				sent <- err
+				return
+			}
+		}
+	}()
+	time.Sleep(500 * time.Millisecond) // a write is now stuck on full buffers
+	cancel()
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a canceled Send stayed blocked on a stalled connection")
+	}
+	// The lock is free again: a bounded Send returns promptly (it fails, since
+	// abandoning the write closed the connection).
+	done := make(chan struct{})
+	go func() {
+		sctx, scancel := context.WithTimeout(context.Background(), time.Second)
+		defer scancel()
+		_ = client.Send(sctx, TypePong, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a later Send stayed blocked behind the abandoned write")
 	}
 }

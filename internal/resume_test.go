@@ -549,6 +549,24 @@ func validCrypto(e *rearmEnv, c *signal.Client) {
 	c.Send(e.ctx, signal.TypeCrypto, signal.CryptoExchange{PublicKey: kp.Public, MLKEM768: kp.KEMPublic})
 }
 
+// awaitSenderCrypto reads c's messages until the sender's key exchange reply.
+func awaitSenderCrypto(e *rearmEnv, c *signal.Client) {
+	e.t.Helper()
+	for {
+		select {
+		case env := <-c.Incoming:
+			if env == nil {
+				e.t.Fatal("stranger's signaling closed before the sender's key exchange")
+			}
+			if env.Type == signal.TypeCrypto {
+				return
+			}
+		case <-e.ctx.Done():
+			e.t.Fatal("timed out waiting for the sender's key exchange")
+		}
+	}
+}
+
 // A stranger that sends a well-formed key exchange and then goes silent makes
 // connection establishment time out (an internal context deadline); that must
 // re-arm, not end the send.
@@ -602,6 +620,13 @@ func TestRearm_StrangerRelayRequestWithoutTURN(t *testing.T) {
 	stranger := e.join()
 	defer stranger.Close()
 	validCrypto(e, stranger)
+	// Like a real receiver, ask for the relay only after the sender's key
+	// exchange reply. The sender subscribes to relay-retry after the peer
+	// joins; a relay-retry sent right behind the stranger's crypto can reach
+	// the sender's socket before that subscription and land in Incoming,
+	// where nothing reads it. The sender then waits out the 30 s connection
+	// timeout and re-arms with pairing_failed instead of relay_unavailable.
+	awaitSenderCrypto(e, stranger)
 	stranger.Send(ctx, signal.TypeRelayRetry, signal.RelayRetry{Consent: signal.RelayConsentPending})
 	e.waitRearmed(1)
 	e.realReceiverCompletes()

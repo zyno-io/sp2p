@@ -413,7 +413,9 @@ func TestE2E_SendReceiveFolder(t *testing.T) {
 
 	codeCh := make(chan string, 1)
 	var senderOutput bytes.Buffer
+	scanDone := make(chan struct{})
 	go func() {
+		defer close(scanDone)
 		scanner := bufio.NewScanner(senderStderr)
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -450,6 +452,10 @@ func TestE2E_SendReceiveFolder(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		// Wait closes the stderr pipe: read it to EOF first, or the
+		// sender's last lines (its error) can be lost and senderOutput
+		// races with the scanner goroutine.
+		<-scanDone
 		errs[0] = senderCmd.Wait()
 	}()
 	go func() {
@@ -459,6 +465,7 @@ func TestE2E_SendReceiveFolder(t *testing.T) {
 	wg.Wait()
 
 	if errs[0] != nil {
+		t.Logf("receiver stderr:\n%s", receiverStderr.String())
 		t.Logf("sender stderr:\n%s", senderOutput.String())
 		t.Fatalf("sender failed: %v", errs[0])
 	}

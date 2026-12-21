@@ -93,6 +93,14 @@ func TestReceiverRetriesWhileSenderReconnecting(t *testing.T) {
 			env, _ := signal.NewEnvelope(signal.TypeError, signal.Error{Code: signal.ErrCodeSenderReconnecting, Message: "wait", RetryAfterMs: 1})
 			data, _ := json.Marshal(env)
 			c.Write(ctx, websocket.MessageText, data)
+			// Close with a handshake, as the real server does, not CloseNow.
+			// The receiver pipelines its crypto right behind the join, so
+			// it sits unread here; an abrupt close then sends a TCP RST, and
+			// on Windows an RST discards data the client has received but not
+			// yet read, including the error above. The receiver then sees a
+			// lost connection, not sender_reconnecting, and never retries.
+			// Close reads and discards until the client's close frame.
+			c.Close(websocket.StatusNormalClosure, "")
 			return
 		}
 		// Second attempt: check the pipelined crypto arrived, then end.
@@ -103,6 +111,7 @@ func TestReceiverRetriesWhileSenderReconnecting(t *testing.T) {
 		env, _ := signal.NewEnvelope(signal.TypeError, signal.Error{Code: signal.ErrCodeSessionNotFound, Message: "gone"})
 		out, _ := json.Marshal(env)
 		c.Write(ctx, websocket.MessageText, out)
+		c.Close(websocket.StatusNormalClosure, "")
 	}))
 	defer srv.Close()
 
