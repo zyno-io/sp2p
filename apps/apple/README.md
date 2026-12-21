@@ -73,7 +73,7 @@ uploads them as `screenshots-ios-simulator`.
 
 ## TODO
 
-- Photos: no Live Photo pairing (the HEIC and its MOV are sent as picked), no per-item
+- Photos: no Live Photo pairing (only the original HEIC is sent; `.image` is imported before `.movie`), no per-item
   retry when a library item fails to load.
 - Owner decisions in `project.yml` comments: `ITSAppUsesNonExemptEncryption`,
   multicast entitlement for mDNS candidates, universal links, signing.

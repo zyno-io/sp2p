@@ -2,6 +2,7 @@
 
 import CoreTransferable
 import Foundation
+import UIKit
 import UniformTypeIdentifiers
 
 /// Per-send staging directories under the app's tmp dir. The Photos picker
@@ -40,6 +41,7 @@ enum SendStaging {
     }
 
     /// Copies `source` into the active staging dir, keeping its name (made unique).
+    /// The caller checks the result is inside the dir it started the load for.
     static func copyIn(_ source: URL) throws -> URL {
         lock.lock()
         let dir = active
@@ -48,19 +50,42 @@ enum SendStaging {
         return try copy(source, into: dir)
     }
 
+    /// True when the error (or one it wraps) is "no space left".
+    static func isOutOfSpace(_ error: Error?) -> Bool {
+        var e = error as NSError?
+        while let cur = e {
+            if cur.domain == NSCocoaErrorDomain, cur.code == NSFileWriteOutOfSpaceError { return true }
+            if cur.domain == NSPOSIXErrorDomain, cur.code == Int(ENOSPC) { return true }
+            e = cur.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    /// The notice for a photo or video that couldn't be staged.
+    static func loadFailureMessage(_ error: Error?, index: Int, count: Int) -> String {
+        if isOutOfSpace(error) {
+            return "Not enough free space on this device to prepare your selection. Free up some space and try again. Nothing was sent."
+        }
+        return "Couldn't load item \(index) of \(count) from your library. It may be in iCloud and unavailable offline. Nothing was sent."
+    }
+
     static func copy(_ source: URL, into dir: URL) throws -> URL {
         let fm = FileManager.default
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension
-        var dest = dir.appendingPathComponent(source.lastPathComponent)
-        var n = 2
-        while fm.fileExists(atPath: dest.path) {
-            let name = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
-            dest = dir.appendingPathComponent(name)
+        var n = 1
+        while true {
+            let name = n == 1 ? source.lastPathComponent : (ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+            let dest = dir.appendingPathComponent(name)
             n += 1
+            if fm.fileExists(atPath: dest.path) { continue }
+            do {
+                try fm.copyItem(at: source, to: dest)
+                return dest
+            } catch let e as CocoaError where e.code == .fileWriteFileExists {
+                continue  // lost a race for the name
+            }
         }
-        try fm.copyItem(at: source, to: dest)
-        return dest
     }
 }
 
@@ -70,7 +95,12 @@ struct PickedFile: Transferable {
     let url: URL
 
     static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .item) { received in
+        // Explicit types, images first: a Live Photo is then imported as its
+        // original image, never as the com.apple.live-photo-bundle directory.
+        FileRepresentation(importedContentType: .image) { received in
+            PickedFile(url: try SendStaging.copyIn(received.file))
+        }
+        FileRepresentation(importedContentType: .movie) { received in
             PickedFile(url: try SendStaging.copyIn(received.file))
         }
     }
@@ -90,8 +120,17 @@ enum ReceivedMedia {
         let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
             ?? UTType(filenameExtension: url.pathExtension)
         guard let type else { return nil }
-        if type.conforms(to: .image) { return .photo }
-        if type.conforms(to: .movie) { return .video }
+        if photoTypes.contains(where: { type.conforms(to: $0) }) { return .photo }
+        if type.conforms(to: .movie), videoCompatible(path) { return .video }
         return nil
+    }
+
+    /// Image formats the Photos library imports.
+    static let photoTypes: [UTType] = [.jpeg, .heic, .heif, .png, .gif, .tiff, .webP, .rawImage]
+
+    private static func videoCompatible(_ path: String) -> Bool {
+        // The fake states' paths don't exist; accept them by type only.
+        guard FileManager.default.fileExists(atPath: path) else { return true }
+        return UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(path)
     }
 }

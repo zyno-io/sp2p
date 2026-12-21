@@ -76,6 +76,8 @@ struct TransferState: Equatable {
     var isActive: Bool {
         switch status {
         case .waiting, .connecting, .approval, .relay, .transferring: return true
+        // Copying a long selection must not be suspended by auto-lock.
+        case .preparing: return kind == .send
         default: return false
         }
     }

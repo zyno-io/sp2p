@@ -196,10 +196,17 @@ final class AppModel {
             var urls: [URL] = []
             for (i, item) in items.enumerated() {
                 var picked: PickedFile?
-                do { picked = try await item.loadTransferable(type: PickedFile.self) } catch { picked = nil }
-                if Task.isCancelled { return }
-                guard let picked else {
-                    self.abortPhotoSend("Couldn't load item \(i + 1) of \(items.count) from your library. It may be in iCloud and unavailable offline. Nothing was sent.")
+                var failure: Error?
+                do { picked = try await item.loadTransferable(type: PickedFile.self) } catch { failure = error }
+                // A cancelled or superseded load may still have copied a file
+                // (into this or a newer selection's dir): delete it.
+                if Task.isCancelled || self.stagingDir != dir {
+                    if let p = picked { try? FileManager.default.removeItem(at: p.url) }
+                    return
+                }
+                guard let picked, picked.url.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL else {
+                    if let picked { try? FileManager.default.removeItem(at: picked.url) }
+                    self.abortPhotoSend(SendStaging.loadFailureMessage(failure, index: i + 1, count: items.count))
                     return
                 }
                 urls.append(picked.url)

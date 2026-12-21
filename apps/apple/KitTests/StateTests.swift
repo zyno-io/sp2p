@@ -128,3 +128,43 @@ final class StagingTests: XCTestCase {
         XCTAssertNil(ReceivedMedia.kind(path: d.path, isFolder: false, fileCount: 1))
     }
 }
+
+final class MediaGateTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("gatetests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(at: root) }
+
+    private func kind(_ name: String) throws -> ReceivedMedia.Kind? {
+        let u = root.appendingPathComponent(name)
+        try Data("x".utf8).write(to: u)  // real file: the contentTypeKey branch runs
+        return ReceivedMedia.kind(path: u.path, isFolder: false, fileCount: 1)
+    }
+
+    func testPhotosAcceptsItsImageTypesOnly() throws {
+        for n in ["a.jpg", "a.heic", "a.heif", "a.png", "a.gif", "a.tiff", "a.webp", "a.dng"] {
+            XCTAssertEqual(try kind(n), .photo, n)
+        }
+        XCTAssertNil(try kind("a.svg"))
+        XCTAssertNil(try kind("a.bmp.txt"))
+    }
+
+    func testIncompatibleVideoIsRejected() throws {
+        // Not a decodable movie, so the Photos album rejects it.
+        XCTAssertNil(try kind("a.mov"))
+    }
+
+    func testOutOfSpaceMapping() {
+        let e = CocoaError(.fileWriteOutOfSpace)
+        XCTAssertTrue(SendStaging.isOutOfSpace(e))
+        let wrapped = NSError(domain: "x", code: 1, userInfo: [NSUnderlyingErrorKey: e as NSError])
+        XCTAssertTrue(SendStaging.isOutOfSpace(wrapped))
+        XCTAssertTrue(SendStaging.loadFailureMessage(e, index: 1, count: 2).contains("free space"))
+        XCTAssertTrue(SendStaging.loadFailureMessage(nil, index: 1, count: 2).contains("iCloud"))
+        XCTAssertFalse(SendStaging.isOutOfSpace(CocoaError(.fileReadNoSuchFile)))
+    }
+}
