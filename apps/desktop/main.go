@@ -126,7 +126,7 @@ func run() int {
 	})
 	win.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
 		if files := e.Context().DroppedFiles(); len(files) > 0 {
-			confirmDrop(app, win, svc, files)
+			_, _ = svc.SendPaths(files, service.SrcDrop)
 		}
 	})
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { started.Store(true) })
