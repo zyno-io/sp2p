@@ -3,7 +3,10 @@
 package io.zyno.sp2p.app.ui
 
 import android.content.ClipData
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
+import android.net.Uri
+import android.widget.Toast
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -32,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.zyno.sp2p.app.state.ExportUi
 import io.zyno.sp2p.app.state.Kind
 import io.zyno.sp2p.app.state.Status
 import io.zyno.sp2p.app.state.TransferUi
@@ -174,14 +178,56 @@ private fun Done(t: TransferUi, meta: String, actions: Actions) {
             Centered("Sent ${t.name}", MaterialTheme.typography.titleLarge, FontWeight.SemiBold)
             if (detail.isNotEmpty()) Centered("($detail)")
         } else {
+            val context = LocalContext.current
             Centered("Saved ${t.name}", MaterialTheme.typography.titleLarge, FontWeight.SemiBold)
-            if (t.savedPath.isNotEmpty()) {
-                Centered(t.savedPath, MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+            val where = t.savedWhere.ifEmpty { t.savedPath }
+            if (where.isNotEmpty()) {
+                Centered(where, MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
             }
             if (meta.isNotEmpty()) Centered(meta)
-            // TODO: export to Downloads/Pictures through MediaStore (later slice).
+            if (t.savedUri.isNotEmpty()) {
+                ButtonRow {
+                    PrimaryButton("Open", { openSaved(context, t.savedUri, t.savedMime) })
+                    PlainButton("Share", { shareSaved(context, t.savedUri, t.savedMime) })
+                }
+            } else if (t.isFolder && t.savedPath.isNotEmpty()) {
+                ExportSection(t.export, actions)
+            }
         }
         ButtonRow { PlainButton("Dismiss", actions::dismiss, Modifier.fillMaxWidth()) }
+    }
+}
+
+@Composable
+private fun ExportSection(export: ExportUi, actions: Actions) {
+    when (export) {
+        ExportUi.None -> {
+            StatusText("The folder is in app storage. Copy it to a folder you choose to keep it.")
+            ButtonRow { PrimaryButton("Export to…", actions::exportFolder) }
+        }
+        is ExportUi.Copying -> {
+            if (export.total > 0) {
+                val pct = percent(export.done, export.total)
+                LinearProgressIndicator(
+                    progress = { pct / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    strokeCap = StrokeCap.Round,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
+                )
+                StatusText("Copying ${formatSize(export.done)} of ${formatSize(export.total)} · $pct%")
+            } else {
+                LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = MaterialTheme.colorScheme.surfaceVariant)
+                StatusText("Preparing the copy…")
+            }
+            ButtonRow { PlainButton("Cancel export", actions::cancelExport) }
+        }
+        is ExportUi.Done -> StatusText("Exported ${export.where}.")
+        is ExportUi.Failed -> {
+            ErrorBlock("Export failed", export.message)
+            ButtonRow { PrimaryButton("Try again…", actions::exportFolder) }
+        }
     }
 }
 
@@ -215,6 +261,28 @@ private fun CheckBadge() {
             drawLine(ok, b, c, stroke.width, StrokeCap.Round)
         }
     }
+}
+
+/** Opens a received file with another app, through a read grant on its content URI. */
+fun openSaved(context: Context, uri: String, mime: String) {
+    val view = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(Uri.parse(uri), mime.ifEmpty { "*/*" })
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(view)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "No app can open this file.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+fun shareSaved(context: Context, uri: String, mime: String) {
+    val u = Uri.parse(uri)
+    val send = Intent(Intent.ACTION_SEND)
+        .setType(mime.ifEmpty { "*/*" })
+        .putExtra(Intent.EXTRA_STREAM, u)
+        .apply { clipData = ClipData.newRawUri("", u) }
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
 fun shareLink(context: Context, url: String) {

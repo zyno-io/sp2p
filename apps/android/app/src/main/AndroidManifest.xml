@@ -5,6 +5,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Progress notification (API 33+); optional, a transfer works without it. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- API 29-33 keep-alive: a dataSync foreground service while connecting or transferring. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- API 34+ keep-alive: a user-initiated data transfer job. -->
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
 
     <application
         android:allowBackup="false"
@@ -45,5 +52,17 @@
             <!-- TODO(later slice): https App Links (android:autoVerify="true") for sp2p.io/r once
                  /.well-known/assetlinks.json is served. -->
         </activity>
+
+        <service
+            android:name=".keepalive.TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".keepalive.TransferJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".keepalive.CancelReceiver"
+            android:exported="false" />
     </application>
 </manifest>

@@ -71,6 +71,22 @@ class Sp2pCore(private val clientVersion: String, private val serverUrl: String 
     }
 
     /**
+     * Starts a single-file receive into [fd] (a detached descriptor; the core
+     * owns and closes it, even when this throws). A folder sender fails with
+     * `invalid_request`, so only use this when the preview said it is a file.
+     * [maxBytes] bounds a streaming sender whose size is unknown.
+     */
+    fun startReceiveToFd(link: Sp2pLink, approvedPreview: Sp2pPreview?, fd: Int, maxBytes: Long): Sp2pTransfer {
+        val req = Appcore.newReceiveRequest()
+        req.setOutputFD(fd.toLong())
+        req.maxBytes = maxBytes.coerceAtLeast(1)
+        approvedPreview?.let { req.setApprovedPreview(it.handle) }
+        val stream = EventStream()
+        val t = coreCall { Appcore.startReceive(options(), link.handle, req, ListenerAdapter(stream::emit)) }
+        return CoreTransfer(t, stream)
+    }
+
+    /**
      * Starts a send. The entries' descriptors are handed to the core lazily;
      * any the core never read are closed when the transfer ends.
      */

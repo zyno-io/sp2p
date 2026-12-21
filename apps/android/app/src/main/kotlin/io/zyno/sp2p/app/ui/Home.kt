@@ -14,7 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -48,7 +48,8 @@ private fun SendCard(actions: Actions) {
 
 @Composable
 private fun ReceiveCard(error: String, actions: Actions) {
-    var text by rememberSaveable { mutableStateOf("") }
+    // Plain remember: an unsubmitted link (it holds the secret) must not land in the saved-state Bundle.
+    var text by remember { mutableStateOf("") }
     val context = LocalContext.current
     val open = {
         val v = text.trim()

@@ -3,7 +3,10 @@
 package io.zyno.sp2p.app
 
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -15,12 +18,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Modifier
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zyno.sp2p.app.state.AppViewModel
+import io.zyno.sp2p.app.state.Status
+import io.zyno.sp2p.app.state.UiState
 import io.zyno.sp2p.app.state.keepScreenOn
 import io.zyno.sp2p.app.ui.Actions
 import io.zyno.sp2p.app.ui.Clock
@@ -49,6 +59,11 @@ class MainActivity : ComponentActivity() {
                     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
                         vm.startSend(it)
                     }
+                    val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+                        vm.exportTo(it)
+                    }
+                    // Optional: a transfer works the same if this is denied (the notification just isn't shown).
+                    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
                     val actions = remember {
                         object : Actions by vm {
                             override fun pickPhotos() = photos.launch(
@@ -56,9 +71,25 @@ class MainActivity : ComponentActivity() {
                             )
 
                             override fun pickFiles() = files.launch(arrayOf("*/*"))
+
+                            override fun exportFolder() = tree.launch(null)
                         }
                     }
                     val state by vm.ui.collectAsStateWithLifecycle()
+                    var askedNotifications by rememberSaveable { mutableStateOf(false) }
+                    val live = (state as? UiState.Transfer)?.transfer?.status.let {
+                        it != null && it != Status.Done && it != Status.Failed && it != Status.Cancelled
+                    }
+                    // Ask once, when a transfer starts.
+                    LaunchedEffect(live) {
+                        if (live && !askedNotifications && Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            askedNotifications = true
+                            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
                     val keepOn = state.keepScreenOn
                     // Hold the screen only while connecting or moving data.
                     DisposableEffect(keepOn) {

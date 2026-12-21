@@ -14,6 +14,10 @@ interface Actions {
     fun approve(allow: Boolean)
     fun answerRelay(allow: Boolean)
     fun dismiss()
+
+    /** Folder receive: let the user pick a tree, then copy into it. */
+    fun exportFolder()
+    fun cancelExport()
 }
 
 object NoActions : Actions {
@@ -27,4 +31,6 @@ object NoActions : Actions {
     override fun approve(allow: Boolean) = Unit
     override fun answerRelay(allow: Boolean) = Unit
     override fun dismiss() = Unit
+    override fun exportFolder() = Unit
+    override fun cancelExport() = Unit
 }
