@@ -53,6 +53,7 @@ function transfer(over: Partial<TransferState>): TransferState {
     phase: "",
     signaling: "",
     shareUrl: "",
+    expiresMs: 0,
     verifyCode: "",
     method: "",
     relayed: false,
@@ -84,6 +85,8 @@ const sendBase = {
   isFolder: true,
   fileCount: 24,
   shareUrl: SHARE_URL,
+  // Real clock, not FIXED_NOW: formatExpiry measures against Date.now().
+  expiresMs: Date.now() + 24 * 60 * 60_000 - 60_000,
 };
 
 const recvBase = {

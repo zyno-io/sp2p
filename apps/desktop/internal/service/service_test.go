@@ -492,6 +492,13 @@ func TestSendRearmAndSignaling(t *testing.T) {
 	if u, ok := h.s.ShareURL(id); !ok || u != tr.ShareURL {
 		t.Fatalf("ShareURL = %q, %v", u, ok)
 	}
+	if tr.ExpiresMs != 0 {
+		t.Fatalf("ExpiresMs = %d before OnLinkExpiry", tr.ExpiresMs)
+	}
+	fh.ls.OnLinkExpiry(1_900_000_000_000)
+	if tr, _ = h.transfer(id); tr.ExpiresMs != 1_900_000_000_000 {
+		t.Fatalf("ExpiresMs = %d", tr.ExpiresMs)
+	}
 	fh.ls.OnPeer("cli")
 	fh.ls.OnVerifyCode("111 222")
 	h.waitTransfer(id, StatusConnecting)

@@ -110,7 +110,8 @@ type TransferState struct {
 	Status       string    `json:"status"`
 	Phase        string    `json:"phase"`
 	Signaling    string    `json:"signaling"`
-	ShareURL     string    `json:"shareUrl"` // sends only
+	ShareURL     string    `json:"shareUrl"`  // sends only
+	ExpiresMs    int64     `json:"expiresMs"` // sends only: when the link expires (Unix ms, local clock); 0 if unknown
 	VerifyCode   string    `json:"verifyCode"`
 	Method       string    `json:"method"`  // "tcp", "webrtc" or ""
 	Relayed      bool      `json:"relayed"` // the connected route goes through a TURN relay

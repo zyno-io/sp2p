@@ -122,6 +122,11 @@ export interface TransferState {
      * sends only
      */
     "shareUrl": string;
+
+    /**
+     * sends only: when the link expires (Unix ms, local clock); 0 if unknown
+     */
+    "expiresMs": number;
     "verifyCode": string;
 
     /**

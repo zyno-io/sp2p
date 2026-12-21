@@ -96,6 +96,7 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 	h.OnPhaseChanged(PhaseRegistered)
 	code := crypto.FormatCode(sessionID, seedEncoded)
 	h.OnTransferCode(code, baseURL)
+	reportLinkExpiry(h, link.ExpiresAt())
 
 	// Pairing: wait for a peer, exchange keys, establish P2P and confirm the
 	// keys. With MaxRearms > 0 a failure before key confirmation re-arms the
