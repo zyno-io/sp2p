@@ -52,8 +52,11 @@ jobs:
     with:
       version: ${{ needs.parse.outputs.version }}
       release: true
-    # No `secrets: inherit`: the signing secrets are `release` environment
-    # secrets, read by the jobs that declare that environment.
+    # The signing secrets are `release` environment secrets, read by the jobs
+    # that declare that environment. A called workflow's secrets context is
+    # still empty unless the caller passes them, so inherit is required
+    # (desktop-v0.1.0-rc.1 built unsigned without it).
+    secrets: inherit
 
   release:
     needs: [parse, build]
