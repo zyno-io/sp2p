@@ -5,7 +5,9 @@ package appcore
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net"
+	"os"
 	"strings"
 
 	"github.com/zyno-io/sp2p/internal/conn"
@@ -32,6 +34,7 @@ const (
 	CodeTooLarge              = "too_large"
 	CodeCancelled             = "cancelled"
 	CodeNetwork               = "network"
+	CodeStorage               = "storage" // a local file couldn't be read or written (disk full, permissions, name taken)
 	CodeProtocol              = "protocol"
 	CodeInternal              = "internal"
 )
@@ -56,6 +59,7 @@ var messages = map[string]string{
 	CodeTooLarge:              "Not enough free space, or the transfer is over the size limit.",
 	CodeCancelled:             "Cancelled.",
 	CodeNetwork:               "Network problem. Check your connection.",
+	CodeStorage:               "A file couldn't be read or saved. Check free space and permissions.",
 	CodeProtocol:              "The transfer failed a safety check and was stopped.",
 	CodeInternal:              "Something went wrong.",
 }
@@ -150,6 +154,20 @@ func mapError(err error, cancelled bool) *coreError {
 	return &coreError{code: code, msg: msg, detail: err.Error(), err: err}
 }
 
+// isLocalFileError reports a failed local file operation. It must come before
+// the net.Error case: syscall.Errno has Timeout and Temporary, so a wrapped
+// EEXIST, ENOSPC or EACCES would otherwise be reported as a network problem.
+// A socket error (*net.OpError) is never a local file error.
+func isLocalFileError(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return false
+	}
+	var pe *fs.PathError
+	var le *os.LinkError
+	return errors.As(err, &pe) || errors.As(err, &le)
+}
+
 func classify(err error) string {
 	var se *signal.ServerError
 	var ne net.Error
@@ -189,6 +207,8 @@ func classify(err error) string {
 		return CodePeerLeft
 	case errors.Is(err, crypto.ErrKeyConfirmation), errors.Is(err, crypto.ErrCandidateAuth):
 		return CodeWrongCode
+	case isLocalFileError(err):
+		return CodeStorage
 	case errors.Is(err, conn.ErrSignalingLost),
 		errors.Is(err, conn.ErrPeerRelayTimeout), errors.Is(err, conn.ErrTURNCredentialsTimeout),
 		errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.As(err, &ne):

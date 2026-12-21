@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -918,6 +921,11 @@ func TestErrorCodes(t *testing.T) {
 		{errors.New("fetch preview: server returned 429 Too Many Requests"), CodeNetwork},
 		{context.Canceled, CodeNetwork}, // not a local Cancel
 		{errors.New("extracting: disk full"), CodeInternal},
+		{fmt.Errorf("receive: %w", &fs.PathError{Op: "open", Path: "x", Err: syscall.EEXIST}), CodeStorage},
+		{fmt.Errorf("write: %w", &fs.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC}), CodeStorage},
+		{&os.LinkError{Op: "rename", Old: "a", New: "b", Err: syscall.EACCES}, CodeStorage},
+		{fmt.Errorf("dial: %w", &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}), CodeNetwork},
+		{syscall.ECONNRESET, CodeNetwork},
 		{errors.New("transfer exceeds receive limit (5 bytes)"), CodeTooLarge},
 		{errors.New("receiver declined the transfer"), CodePeerDeclined},
 		{errors.New("something odd"), CodeInternal},
@@ -1447,7 +1455,7 @@ func TestEveryCodeHasAMessage(t *testing.T) {
 	for _, code := range []string{CodeInvalidLink, CodeInvalidRequest, CodeSenderOffline, CodePreviewUnavailable,
 		CodePreviewInvalid, CodeLinkExpired, CodeLinkClosed, CodeDeclined, CodePeerDeclined, CodePeerLeft,
 		CodeWrongCode, CodeTransferDetailsChange, CodeRelayDenied, CodeTooLarge, CodeCancelled, CodeNetwork,
-		CodeProtocol, CodeInternal} {
+		CodeStorage, CodeProtocol, CodeInternal} {
 		m, ok := messages[code]
 		if !ok || m == "" || !strings.HasSuffix(m, ".") {
 			t.Errorf("code %q: message %q", code, m)
