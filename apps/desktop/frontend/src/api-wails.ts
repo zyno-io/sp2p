@@ -30,5 +30,6 @@ export function createWailsApi(): Api {
     pasteLink: () => Native.PasteLink(),
     copyLink: (id) => Native.CopyLink(id),
     reveal: (id) => Native.Reveal(id),
+    openUpdate: () => Native.OpenUpdate(),
   };
 }

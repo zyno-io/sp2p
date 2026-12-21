@@ -475,6 +475,15 @@ func TestStatusFollowsEventsNotPhases(t *testing.T) {
 	if got := h.s.snapshot().UpdateAvailable; got != "1.10.0" {
 		t.Fatalf("snapshot update = %q", got)
 	}
+	var updates []string
+	for _, ev := range h.eventsCopy() {
+		if ev.UpdateAvailable != "" {
+			updates = append(updates, ev.UpdateAvailable)
+		}
+	}
+	if len(updates) != 2 || updates[0] != "1.2.0" || updates[1] != "1.10.0" {
+		t.Fatalf("update events = %v, want [1.2.0 1.10.0]", updates)
+	}
 	fh.ls.OnProgress(1, 10)
 	if tr, _ = h.transfer(tid); tr.Status != StatusTransferring {
 		t.Fatalf("status = %q", tr.Status)

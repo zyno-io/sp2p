@@ -28,6 +28,13 @@ export function CopyLink(transferID: string): $CancellablePromise<void> {
 }
 
 /**
+ * OpenUpdate opens the default server's download for this OS in the browser.
+ */
+export function OpenUpdate(): $CancellablePromise<void> {
+    return $Call.ByID(800354628);
+}
+
+/**
  * PasteLink reads the clipboard and opens it as a link. The text never
  * reaches JavaScript.
  */

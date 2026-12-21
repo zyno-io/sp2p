@@ -517,8 +517,15 @@ func (h *SignalHandler) relayLoop(ctx context.Context, session *Session, conn *w
 // (empty for native apps, which never get an update prompt),
 // falling back to the server's own version if the resolver is unavailable or has no data.
 func (h *SignalHandler) versionForPlatform(clientOS, clientArch, clientApp string) string {
+	if clientApp == "desktop" {
+		// The desktop app updates from its own GitHub release channel.
+		if h.releases == nil {
+			return ""
+		}
+		return h.releases.LatestDesktopVersion(clientOS)
+	}
 	if clientApp != "" {
-		// Native apps update through their stores or their own channel.
+		// Mobile apps update through their stores.
 		return ""
 	}
 	if h.releases != nil && clientOS != "" {

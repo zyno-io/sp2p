@@ -124,6 +124,10 @@ func (s *Service) defaultServer() string {
 	return appcore.DefaultServerURL
 }
 
+// DefaultServer returns the server whose update notices the app trusts and
+// whose download links it opens.
+func (s *Service) DefaultServer() string { return s.defaultServer() }
+
 func (s *Service) downloadsDir() string {
 	if s.cfg.DownloadsDir != "" {
 		return s.cfg.DownloadsDir
@@ -884,17 +888,20 @@ func (l *listener) OnConnection(method, state string, relayed bool, detail strin
 // OnUpdateAvailable remembers the highest version reported. Only transfers
 // against the app's default server count (a link to another server must not
 // be able to plant an update notice), and the value must be a real version.
-// The snapshot exposes it; there is no banner yet.
+// The snapshot and a state event carry it to the update banner.
 func (l *listener) OnUpdateAvailable(latestVersion string) {
 	s := l.s
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !l.e.trusted || !appcore.IsNewerVersion("0.0.0", latestVersion) {
+	if !l.e.trusted || !appcore.IsNewerVersion("0.0.0", latestVersion) ||
+		(s.update != "" && !appcore.IsNewerVersion(s.update, latestVersion)) {
+		s.mu.Unlock()
 		return
 	}
-	if s.update == "" || appcore.IsNewerVersion(s.update, latestVersion) {
-		s.update = latestVersion
-	}
+	s.update = latestVersion
+	s.rev++
+	s.queueLocked(outItem{ev: &StateEvent{Rev: s.rev, UpdateAvailable: latestVersion}})
+	s.mu.Unlock()
+	s.flush()
 }
 
 func (l *listener) OnMetadata(name string, size int64, isFolder bool, fileCount int64) {

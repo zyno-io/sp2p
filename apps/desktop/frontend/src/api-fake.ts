@@ -99,6 +99,7 @@ const recvBase = {
 
 const states: Record<string, Omit<Snapshot, "updateAvailable">> = {
   "01-idle": { rev: 1, links: [], transfers: [] },
+  "17-update-available": { rev: 1, links: [], transfers: [] },
   "02-send-waiting": {
     rev: 5,
     links: [],
@@ -285,7 +286,11 @@ export function createFakeApi(params: URLSearchParams): Api {
   const none: OpenResult = { linkId: "", errorCode: "", errorMessage: "" };
   return {
     appInfo: () => Promise.resolve({ ...info, platform }),
-    snapshot: () => Promise.resolve({ updateAvailable: "", ...(states[state] ?? states["01-idle"]) }),
+    snapshot: () =>
+      Promise.resolve({
+        updateAvailable: state === "17-update-available" ? "1.4.0" : "",
+        ...(states[state] ?? states["01-idle"]),
+      }),
     onState: () => () => {},
     openLink: () => Promise.resolve(none),
     retryPreview: noop,
@@ -301,5 +306,6 @@ export function createFakeApi(params: URLSearchParams): Api {
     pasteLink: () => Promise.resolve(none),
     copyLink: noop,
     reveal: noop,
+    openUpdate: noop,
   };
 }

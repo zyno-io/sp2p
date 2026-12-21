@@ -14,13 +14,26 @@ export class Store {
   private transfers = new Map<string, TransferState>();
   private tombstones = new Map<string, number>();
 
+  // Highest app version a default-server transfer reported, with the rev it
+  // arrived at (a snapshot older than that rev must not clear it).
+  update = "";
+  private updateRev = 0;
+
   applyEvent(ev: StateEvent): void {
+    if (ev.updateAvailable && ev.rev > this.updateRev) {
+      this.update = ev.updateAvailable;
+      this.updateRev = ev.rev;
+    }
     if (ev.link) this.putLink(ev.link);
     if (ev.transfer) this.putTransfer(ev.transfer);
     if (ev.removed) this.remove(ev.removed, ev.rev);
   }
 
   applySnapshot(snap: Snapshot): void {
+    if (snap.rev >= this.updateRev) {
+      this.update = snap.updateAvailable;
+      this.updateRev = snap.rev;
+    }
     const seen = new Set<string>();
     for (const l of snap.links ?? []) {
       seen.add(l.id);

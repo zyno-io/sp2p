@@ -134,12 +134,15 @@ type TransferState struct {
 	DurationMs   int64     `json:"durationMs"`
 }
 
-// StateEvent is one change. Exactly one of Link, Transfer or Removed is set.
+// StateEvent is one change. Exactly one of Link, Transfer, Removed or
+// UpdateAvailable is set.
 type StateEvent struct {
-	Rev      int64          `json:"rev"`
-	Link     *LinkState     `json:"link"`
-	Transfer *TransferState `json:"transfer"`
-	Removed  string         `json:"removed"`
+	Rev int64 `json:"rev"`
+	// UpdateAvailable is the new highest known app version (see Snapshot).
+	UpdateAvailable string         `json:"updateAvailable"`
+	Link            *LinkState     `json:"link"`
+	Transfer        *TransferState `json:"transfer"`
+	Removed         string         `json:"removed"`
 }
 
 // Snapshot is the whole state at Rev.

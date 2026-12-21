@@ -97,10 +97,16 @@ export interface Snapshot {
 }
 
 /**
- * StateEvent is one change. Exactly one of Link, Transfer or Removed is set.
+ * StateEvent is one change. Exactly one of Link, Transfer, Removed or
+ * UpdateAvailable is set.
  */
 export interface StateEvent {
     "rev": number;
+
+    /**
+     * UpdateAvailable is the new highest known app version (see Snapshot).
+     */
+    "updateAvailable": string;
     "link": LinkState | null;
     "transfer": TransferState | null;
     "removed": string;

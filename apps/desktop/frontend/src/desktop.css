@@ -133,6 +133,25 @@ body.desktop input, body.desktop code, body.desktop .dest-path {
 .receive-actions { display: flex; gap: 0.5rem; }
 .receive-box .error-message { padding: 0.5rem 0.7rem; font-size: 0.88rem; }
 
+/* ─── Update banner ───────────────────────────────────────── */
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 0.5rem 0.85rem;
+  border-left: 3px solid var(--signal);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: color-mix(in srgb, var(--signal) 10%, transparent);
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+.update-text { min-width: 0; font-weight: 500; }
+.update-actions { display: flex; gap: 0.5rem; flex: none; }
+.update-banner .btn { min-height: 1.8rem; padding: 0.2rem 0.75rem; }
+
 /* ─── Notices and empty state ─────────────────────────────── */
 
 .notice { margin-top: 1rem; }
