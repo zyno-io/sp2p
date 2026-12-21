@@ -19,6 +19,9 @@ type WebHandler struct {
 	buildTime  string
 	baseURL    string
 	appLinks   AppLinksConfig
+	// desktopVersion reports the latest desktop release for an OS ("darwin",
+	// "windows"); empty when none is published. Optional.
+	desktopVersion func(clientOS string) string
 }
 
 // NewWebHandler creates a web handler serving from an embed.FS.
@@ -34,16 +37,27 @@ func NewWebHandler(webFS *embed.FS, version, buildTime, baseURL string) *WebHand
 	if err != nil {
 		return h
 	}
+	h.useFS(sub)
+	return h
+}
+
+// useFS serves from sub if it has content.
+func (h *WebHandler) useFS(sub fs.FS) {
 
 	// Verify the dist directory has content.
 	entries, err := fs.ReadDir(sub, ".")
 	if err != nil || len(entries) == 0 {
-		return h
+		return
 	}
 
 	h.distFS = sub
 	h.fileServer = http.FileServer(http.FS(sub))
-	return h
+}
+
+// SetDesktopReleases supplies the lookup used to advertise desktop installers
+// on the receive page only once a release exists.
+func (h *WebHandler) SetDesktopReleases(latest func(clientOS string) string) {
+	h.desktopVersion = latest
 }
 
 // SetAppLinks supplies the optional app-store configuration injected into the
@@ -67,6 +81,17 @@ func (h *WebHandler) injectHTMLPlaceholders(data []byte) []byte {
 	}
 	s = strings.ReplaceAll(s, "<!--SP2P_APPLE_BANNER-->", banner)
 	s = strings.ReplaceAll(s, "{{SP2P_APPLE_APP_STORE_ID}}", html.EscapeString(h.appLinks.AppleAppStoreID))
+	dmg, exe := "", ""
+	if h.desktopVersion != nil {
+		if h.desktopVersion("darwin") != "" {
+			dmg = "sp2p-desktop_darwin_universal.dmg"
+		}
+		if h.desktopVersion("windows") != "" {
+			exe = "sp2p-desktop_windows_amd64.exe"
+		}
+	}
+	s = strings.ReplaceAll(s, "{{SP2P_DESKTOP_ASSET_DARWIN}}", html.EscapeString(dmg))
+	s = strings.ReplaceAll(s, "{{SP2P_DESKTOP_ASSET_WINDOWS}}", html.EscapeString(exe))
 	s = strings.ReplaceAll(s, "{{SP2P_ANDROID_PACKAGE}}", html.EscapeString(h.appLinks.AndroidPackage))
 	return []byte(s)
 }

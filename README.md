@@ -515,6 +515,8 @@ The native apps can claim your server's `/r` links. This is off unless you confi
 - **Cloudflare**: Bot Fight Mode must not challenge `/.well-known/*`. Apple's and Google's verifiers cannot solve a challenge, so skip it for that path (a WAF skip rule) and serve the files without redirects.
 - **Verify**: `swcutil dl -d <your host>` on macOS, and `adb shell pm verify-app-links --re-verify <package>` then `adb shell pm get-app-links <package>` on Android.
 
+**Custom-scheme caveat**: the website's "Open in app" button uses `sp2p://` on iOS, macOS and Windows. That scheme is unverified: another installed app could register it and receive the code when the user taps the button. On Android the intent's `package=` pins the app. Verified https links (the Universal Links flags above) are the stronger path for links opened outside Safari.
+
 The fragment (`#code`) is never sent to the server and the website's "Open in app" button builds its link from the in-memory code. Link previews therefore never see a transfer code.
 
 ### Proxy, container, and relay migration

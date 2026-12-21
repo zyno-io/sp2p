@@ -15,18 +15,32 @@ const UA = {
   linux: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
 };
 
-async function openReceive(page: Page, ua: string, opts: { storeConfig?: boolean } = {}): Promise<void> {
+async function openReceive(page: Page, ua: string, opts: { storeConfig?: boolean; desktopRelease?: boolean; raw?: boolean } = {}): Promise<void> {
   await page.addInitScript((u) => {
     Object.defineProperty(navigator, "userAgent", { get: () => u });
     Object.defineProperty(navigator, "userAgentData", { get: () => undefined });
   }, ua);
-  if (opts.storeConfig) {
+  if (opts.storeConfig || opts.desktopRelease || opts.raw) {
     // Emulate a server configured with store IDs (the test server has none).
     await page.route("**/r", async (route) => {
       const resp = await route.fetch();
-      const body = (await resp.text())
-        .replace('data-apple-app-store-id=""', 'data-apple-app-store-id="1234567890"')
-        .replace('data-android-package=""', 'data-android-package="io.zyno.sp2p"');
+      let body = await resp.text();
+      if (opts.storeConfig) {
+        body = body
+          .replace('data-apple-app-store-id=""', 'data-apple-app-store-id="1234567890"')
+          .replace('data-android-package=""', 'data-android-package="io.zyno.sp2p"');
+      }
+      if (opts.desktopRelease) {
+        body = body
+          .replace('data-desktop-asset-darwin=""', 'data-desktop-asset-darwin="sp2p-desktop_darwin_universal.dmg"')
+          .replace('data-desktop-asset-windows=""', 'data-desktop-asset-windows="sp2p-desktop_windows_amd64.exe"');
+      }
+      if (opts.raw) {
+        // A raw static file: placeholders were never replaced.
+        body = body
+          .replace('data-apple-app-store-id=""', 'data-apple-app-store-id="{{SP2P_APPLE_APP_STORE_ID}}"')
+          .replace('data-android-package=""', 'data-android-package="{{SP2P_ANDROID_PACKAGE}}"');
+      }
       await route.fulfill({ response: resp, body });
     });
   }
@@ -69,15 +83,29 @@ test.describe("Open in app (receive page)", () => {
     await expect(page.locator(".store-badge-play")).toBeVisible();
   });
 
-  test("macOS: desktop link and download link", async ({ page }) => {
+  test("desktop: no download badge without a published release", async ({ page }) => {
     await openReceive(page, UA.mac);
+    await expect(page.locator(".app-open-link")).toBeVisible();
+    await expect(page.locator(".store-badge-desktop")).toBeHidden();
+  });
+
+  test("raw placeholders are treated as unset", async ({ page }) => {
+    await openReceive(page, UA.android, { raw: true });
+    await expect(page.locator(".store-badge-play")).toBeHidden();
+    const href = (await page.locator(".app-open-link").getAttribute("href"))!;
+    expect(href).not.toContain("{{");
+    expect(href).toContain("package=io.zyno.sp2p;");
+  });
+
+  test("macOS: desktop link and download link", async ({ page }) => {
+    await openReceive(page, UA.mac, { desktopRelease: true });
     const host = new URL(page.url()).host;
     await expect(page.locator(".app-open-link")).toHaveAttribute("href", `sp2p://${host}/r#${CODE}`);
     await expect(page.locator(".store-badge-desktop")).toHaveAttribute("href", "/dl/sp2p-desktop_darwin_universal.dmg");
   });
 
   test("Windows: desktop link", async ({ page }) => {
-    await openReceive(page, UA.windows);
+    await openReceive(page, UA.windows, { desktopRelease: true });
     const host = new URL(page.url()).host;
     await expect(page.locator(".app-open-link")).toHaveAttribute("href", `sp2p://${host}/r#${CODE}`);
     await expect(page.locator(".store-badge-desktop")).toHaveAttribute("href", "/dl/sp2p-desktop_windows_amd64.exe");

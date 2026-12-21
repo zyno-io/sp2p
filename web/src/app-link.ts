@@ -30,6 +30,12 @@ export function appStoreURL(id: string): string {
   return `https://apps.apple.com/app/id${encodeURIComponent(id)}`;
 }
 
+// Security note: on iOS, macOS and Windows sp2p:// is an unverified custom
+// scheme. Another installed app could register it and receive the code when
+// the user taps "Open in app". Android's package= pins the app. Verified https
+// links (Universal Links, via the server's -apple-app-ids) are stronger for
+// links opened outside Safari.
+//
 // Builds the link that opens the transfer in the native app.
 //   iOS / desktop: sp2p://<host>/r#<code>
 //   Android:       an intent:// URL carrying the code as ?c= (the fragment is

@@ -153,6 +153,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	webHandler := NewWebHandler(cfg.WebFS, cfg.Version, cfg.BuildTime, cfg.BaseURL)
 	webHandler.SetAppLinks(cfg.AppLinks)
+	if resolver != nil {
+		webHandler.SetDesktopReleases(resolver.LatestDesktopVersion)
+	}
 	wellKnownHandler, err := NewWellKnownHandler(cfg.AppLinks)
 	if err != nil {
 		return nil, fmt.Errorf("app links: %w", err)

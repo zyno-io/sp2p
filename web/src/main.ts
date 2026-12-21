@@ -1035,10 +1035,20 @@ async function fetchFileInfo(
 function setupAppOpen(card: Element, code: string, tooLarge: boolean): void {
   const platform: AppPlatform | null = detectAppPlatform(navigator.userAgent, navigator.maxTouchPoints || 0);
   if (!platform) return;
-  const cfg = {
-    appleAppStoreId: document.body.dataset.appleAppStoreId ?? "",
-    androidPackage: document.body.dataset.androidPackage ?? "",
+  // Unreplaced "{{...}}" placeholders (a raw static file) count as unset, and
+  // values are validated before they reach any URL.
+  const data = (v: string | undefined, ok: RegExp): string => {
+    const t = (v ?? "").trim();
+    return t && !t.startsWith("{{") && ok.test(t) ? t : "";
   };
+  const cfg = {
+    appleAppStoreId: data(document.body.dataset.appleAppStoreId, /^[0-9]{1,20}$/),
+    androidPackage: data(document.body.dataset.androidPackage, /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/),
+  };
+  const desktopAsset = data(
+    /Macintosh/.test(navigator.userAgent) ? document.body.dataset.desktopAssetDarwin : document.body.dataset.desktopAssetWindows,
+    /^sp2p-desktop_[A-Za-z0-9_.-]+$/,
+  );
   const wrap = card.querySelector<HTMLElement>(".app-open")!;
   const open = wrap.querySelector<HTMLAnchorElement>(".app-open-link")!;
   open.href = buildAppLink(platform, location.host, code, cfg);
@@ -1051,10 +1061,8 @@ function setupAppOpen(card: Element, code: string, tooLarge: boolean): void {
   let haveStoreLink = true;
   if (platform === "ios" && cfg.appleAppStoreId) badge(".store-badge-apple", appStoreURL(cfg.appleAppStoreId));
   else if (platform === "android" && cfg.androidPackage) badge(".store-badge-play", playStoreURL(cfg.androidPackage));
-  else if (platform === "desktop") {
-    const isMac = /Macintosh/.test(navigator.userAgent);
-    badge(".store-badge-desktop", isMac ? "/dl/sp2p-desktop_darwin_universal.dmg" : "/dl/sp2p-desktop_windows_amd64.exe");
-  } else haveStoreLink = false;
+  else if (platform === "desktop" && desktopAsset) badge(".store-badge-desktop", `/dl/${desktopAsset}`);
+  else haveStoreLink = false;
 
   if (tooLarge && haveStoreLink) {
     wrap.querySelector(".app-get")!.classList.remove("hidden");

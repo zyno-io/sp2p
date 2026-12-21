@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 const (
@@ -221,35 +222,67 @@ func TestWebHandlerSmartBanner(t *testing.T) {
 	}
 }
 
-// Link unfurlers fetch /r without the fragment; the rendered page must never
+// Link unfurlers fetch /r without the fragment; the served page must never
 // carry a transfer code (session ID + seed), only static markup.
 func TestReceivePageNeverContainsCode(t *testing.T) {
 	src, err := os.ReadFile("../../web/receive.html")
 	if err != nil {
-		t.Skipf("web source unavailable: %v", err)
+		t.Fatalf("web/receive.html must exist: %v", err)
 	}
 	h := NewWebHandler(nil, "1.2.3", "2025-01-01T00:00:00Z", "https://sp2p.example")
+	h.useFS(fstest.MapFS{"receive.html": {Data: src}})
+	if h.distFS == nil {
+		t.Fatal("handler is not serving the real page")
+	}
 	h.SetAppLinks(AppLinksConfig{AppleAppStoreID: "1234567890", AndroidPackage: testAndroid})
-	out := string(h.injectHTMLPlaceholders(src))
+	h.SetDesktopReleases(func(string) string { return "1.0.0" })
 
+	const code = "abc23xyz-3kTMd92mB1x0Qw7RZeYh5A"
+	rec := httptest.NewRecorder()
+	h.ServeReceivePage(rec, httptest.NewRequest("GET", "/r?c="+code, nil))
+	out := rec.Body.String()
+
+	if !strings.Contains(out, `data-page="receive"`) || !strings.Contains(out, `content="app-id=1234567890"`) {
+		t.Fatal("not the real, injected receive page")
+	}
 	if strings.Contains(out, "{{SP2P_") || strings.Contains(out, "<!--SP2P_") {
 		t.Fatal("unreplaced placeholder")
 	}
-	// A transfer code is <8-char session ID>-<seed>; also reject any app link
-	// that already carries a fragment or ?c= query.
+	if strings.Contains(out, code) || strings.Contains(out, "3kTMd92m") {
+		t.Fatal("query reflected")
+	}
 	if regexp.MustCompile(`\b[2-9a-hj-km-np-z]{8}-[A-Za-z0-9_-]{20,}`).MatchString(out) {
 		t.Fatal("page contains something shaped like a transfer code")
 	}
 	for _, bad := range []string{"sp2p://", "intent://", "?c=", "location.hash"} {
 		if strings.Contains(out, bad) {
-			t.Errorf("server-rendered /r contains %q", bad)
+			t.Errorf("served /r contains %q", bad)
 		}
 	}
+}
 
-	// And via the real route: /r?c=... query must not be reflected.
-	rec := httptest.NewRecorder()
-	h.ServeReceivePage(rec, httptest.NewRequest("GET", "/r?c=abcd2345-secretsecretsecretsecret", nil))
-	if strings.Contains(rec.Body.String(), "secretsecret") {
-		t.Fatal("query reflected")
+func TestWebHandlerDesktopAssets(t *testing.T) {
+	const page = `a="{{SP2P_DESKTOP_ASSET_DARWIN}}" b="{{SP2P_DESKTOP_ASSET_WINDOWS}}"`
+	h := NewWebHandler(nil, "", "", "")
+
+	if got := string(h.injectHTMLPlaceholders([]byte(page))); got != `a="" b=""` {
+		t.Fatalf("no resolver: %s", got)
+	}
+	h.SetDesktopReleases(func(string) string { return "" })
+	if got := string(h.injectHTMLPlaceholders([]byte(page))); got != `a="" b=""` {
+		t.Fatalf("no release: %s", got)
+	}
+	h.SetDesktopReleases(func(os string) string {
+		if os == "darwin" {
+			return "1.0.0"
+		}
+		return ""
+	})
+	if got := string(h.injectHTMLPlaceholders([]byte(page))); got != `a="sp2p-desktop_darwin_universal.dmg" b=""` {
+		t.Fatalf("darwin only: %s", got)
+	}
+	h.SetDesktopReleases(func(string) string { return "1.0.0" })
+	if got := string(h.injectHTMLPlaceholders([]byte(page))); got != `a="sp2p-desktop_darwin_universal.dmg" b="sp2p-desktop_windows_amd64.exe"` {
+		t.Fatalf("both: %s", got)
 	}
 }
