@@ -102,6 +102,12 @@ func (s *Service) HandleArgs(args []string, cwd string, src Source) {
 		paths = paths[:maxPathsPerBatch]
 	}
 	if shellMenu {
+		// One event per verb call (a count only), so the launch tests can tell
+		// a lost forward from a path that failed the check.
+		s.mu.Lock()
+		s.reportLocked(ReportEvent{Event: "shell_menu_item", Source: string(src), ArgCount: len(args), Files: len(paths)})
+		s.mu.Unlock()
+		s.flush()
 		s.attention()
 		for _, p := range paths {
 			s.addCoalesced(p, SrcShellMenu)

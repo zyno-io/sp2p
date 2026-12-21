@@ -44,11 +44,15 @@ function Pass([string]$message) {
     $script:results.Add($message)
 }
 
-# Truncates the report. A running app keeps it open for append, so share
-# write access instead of WriteAllText's exclusive open.
+# Marks the report's current end: later reads start there. The running app
+# keeps the file open for append, and truncating it under the app can leave
+# a run of NULs before its next line, so the file is never truncated.
+$script:reportOffset = 0
 function Reset-Report {
-    $fs = [System.IO.File]::Open($report, 'OpenOrCreate', 'Write', 'ReadWrite,Delete')
-    try { $fs.SetLength(0) } finally { $fs.Dispose() }
+    $script:reportOffset = 0
+    if (Test-Path -LiteralPath $report) {
+        $script:reportOffset = (Get-Item -LiteralPath $report).Length
+    }
 }
 
 # Reads the JSON-lines report without holding a lock against the writer.
@@ -57,6 +61,8 @@ function Read-Report {
     try {
         $fs = [System.IO.File]::Open($report, 'Open', 'Read', 'ReadWrite,Delete')
         try {
+            if ($script:reportOffset -gt $fs.Length) { $script:reportOffset = 0 }
+            [void]$fs.Seek($script:reportOffset, 'Begin')
             $sr = New-Object System.IO.StreamReader($fs)
             $text = $sr.ReadToEnd()
         } finally {
@@ -67,7 +73,7 @@ function Read-Report {
     }
     $events = New-Object System.Collections.Generic.List[object]
     foreach ($line in ($text -split "`n")) {
-        $trimmed = $line.Trim()
+        $trimmed = $line.Trim().Trim([char]0)
         if ($trimmed) {
             try { $events.Add(($trimmed | ConvertFrom-Json)) } catch { }
         }
@@ -242,7 +248,7 @@ try {
     Pass "cold sp2p:// delivered session $sessionA intact (fragment survived ShellExecute)"
 
     Write-Host '== c. Send To simulation, two files'
-    $second = Start-Process -FilePath $Exe -PassThru -ArgumentList @('"' + $f1 + '"', '"' + $f2 + '"')
+    $second = Start-Process -FilePath $Exe -PassThru -ArgumentList @(('"' + $f1 + '"'), ('"' + $f2 + '"'))
     if (-not $second.WaitForExit(15000)) {
         Stop-Process -Id $second.Id -Force -ErrorAction SilentlyContinue
         Fail 'the second process did not exit within 15s'
@@ -261,9 +267,12 @@ try {
     Pass 'Send To with 2 files gave one send; the second process exited; one process remains'
 
     Write-Host '== c2. context-menu verb simulation, one process per item'
+    # Parenthesize each quoted path: in an array literal the comma binds
+    # tighter than +, so '--shell-menu', '"' + $f1 + '"' would pass the
+    # quotes as separate arguments and the path with spaces around it.
     Reset-Report
-    $m1 = Start-Process -FilePath $Exe -PassThru -ArgumentList @('--shell-menu', '"' + $f1 + '"')
-    $m2 = Start-Process -FilePath $Exe -PassThru -ArgumentList @('--shell-menu', '"' + $f2 + '"')
+    $m1 = Start-Process -FilePath $Exe -PassThru -ArgumentList @('--shell-menu', ('"' + $f1 + '"'))
+    $m2 = Start-Process -FilePath $Exe -PassThru -ArgumentList @('--shell-menu', ('"' + $f2 + '"'))
     foreach ($m in @($m1, $m2)) {
         if (-not $m.WaitForExit(15000)) {
             Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue
@@ -296,7 +305,7 @@ try {
     Write-Host '== e. cold Send To, one file'
     Stop-App
     Reset-Report
-    Start-Process -FilePath $Exe -ArgumentList @('"' + $f1 + '"') | Out-Null
+    Start-Process -FilePath $Exe -ArgumentList @(('"' + $f1 + '"')) | Out-Null
     [void](Wait-Report 'argv intent with 1 file' 60 { param($e) $e.event -eq 'intent' -and $e.source -eq 'argv' -and $e.files -eq 1 })
     Stop-App
     Pass 'cold Send To delivered the file intent'
