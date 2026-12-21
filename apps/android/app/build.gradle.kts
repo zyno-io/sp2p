@@ -19,6 +19,9 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        // The one host whose https /r links this app claims (verified App Links). Forks: change it here
+        // or pass -PappLinkHost=example.com. Must match the server's /.well-known/assetlinks.json.
+        manifestPlaceholders["appLinkHost"] = (project.findProperty("appLinkHost") as String?) ?: "sp2p.io"
     }
 
     buildTypes {

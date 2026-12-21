@@ -1,7 +1,7 @@
 # SP2P for Android
 
 Kotlin + Jetpack Compose (Material 3). minSdk 29, applicationId `io.zyno.sp2p`.
-Send, receive, share target, `sp2p://` deep link. A single received file goes
+Send, receive, share target, `sp2p://` deep link, verified https App Links for `sp2p.io/r`. A single received file goes
 to MediaStore Downloads (IS_PENDING, written through `SetOutputFD`, published on
 success, deleted on failure or cancel). A folder goes to app storage
 (`getExternalFilesDir/Received`) and is exported to a tree picked with
@@ -9,7 +9,6 @@ OpenDocumentTree. Transfers keep running in the background: a user-initiated
 data transfer job on API 34+, a `dataSync` foreground service on API 29-33,
 held only while connecting or transferring (never while waiting for a
 receiver), with a progress notification (about 1/s) and a Cancel action.
-https App Links are a later slice (TODO).
 
 ## Layout
 
@@ -66,3 +65,28 @@ Limitations and release notes:
   and ends the transfer with an error.
 - Play Console: the app needs the foreground-service declaration for the
   `dataSync` type (Policy > App content) before a release can ship.
+
+## App Links (https://sp2p.io/r#code)
+
+`AndroidManifest.xml` has an `android:autoVerify="true"` filter for `https://${appLinkHost}/r` (exact
+`path`, so `/robots.txt` and `/r/x` do not match), separate from the `sp2p://` filter. The host comes from
+`manifestPlaceholders["appLinkHost"]` in `app/build.gradle.kts` (default `sp2p.io`; override with
+`-PappLinkHost=...`). Only that host can be verified. Links to self-hosted servers never open the app
+directly; use `sp2p://` (the website's "Open in app" button) or paste the link into the app.
+
+Verification needs the server's `/.well-known/assetlinks.json` to list the signing certificate:
+run `sp2p-server` with `-android-package io.zyno.sp2p -android-cert-sha256 <SHA-256[,..]>`. Use the
+Play App Signing certificate for releases (Play Console > App integrity). For debug builds add the debug
+keystore's fingerprint too:
+
+```bash
+keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA256
+```
+
+On a device or emulator:
+
+```bash
+adb shell pm verify-app-links --re-verify io.zyno.sp2p
+adb shell pm get-app-links io.zyno.sp2p     # want: sp2p.io: verified
+adb shell am start -a android.intent.action.VIEW -d 'https://sp2p.io/r#<code>'
+```
