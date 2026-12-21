@@ -220,3 +220,125 @@ func TestReopenAfterAcceptedReceiveEnded(t *testing.T) {
 		t.Fatalf("re-opening after a failed receive returned %+v", res)
 	}
 }
+
+func (h *harness) intents() []ReportEvent {
+	var out []ReportEvent
+	for _, r := range h.reportsCopy() {
+		if r.Event == "intent" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestShellMenuInvocationsBecomeOneSend(t *testing.T) {
+	h := newHarness(t)
+	cwd := t.TempDir()
+	var want []string
+	for i, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		want = append(want, writeFile(t, cwd, name))
+		src := SrcSecondInstance
+		if i == 0 {
+			src = SrcArgv
+		}
+		h.s.HandleArgs([]string{"--shell-menu", want[i]}, cwd, src)
+		h.clk.advance(50 * time.Millisecond)
+	}
+	if n := len(h.sendPaths()); n != 0 {
+		t.Fatalf("sent before the quiet period: %d", n)
+	}
+	h.clk.advance(shellMenuQuiet)
+	sends := h.sendPaths()
+	if len(sends) != 1 || len(sends[0]) != 3 {
+		t.Fatalf("sends = %v", sends)
+	}
+	for i, p := range want {
+		if sends[0][i] != p {
+			t.Fatalf("path %d = %q, want %q", i, sends[0][i], p)
+		}
+	}
+	in := h.intents()
+	if len(in) != 1 || in[0].Source != "shell_menu" || in[0].Files != 3 {
+		t.Fatalf("intents = %+v", in)
+	}
+	if h.attn.Load() != 3 {
+		t.Fatalf("Attention calls = %d", h.attn.Load())
+	}
+}
+
+func TestShellMenuDropsMissingPathsAndLinks(t *testing.T) {
+	h := newHarness(t)
+	cwd := t.TempDir()
+	good := writeFile(t, cwd, "ok.txt")
+	h.s.HandleArgs([]string{"--shell-menu", filepath.Join(cwd, "missing")}, cwd, SrcSecondInstance)
+	h.s.HandleArgs([]string{"--shell-menu", "sp2p://127.0.0.1:9/r#" + testCode}, cwd, SrcSecondInstance)
+	h.s.HandleArgs([]string{"--shell-menu", "ok.txt"}, cwd, SrcSecondInstance) // relative to cwd
+	h.clk.advance(shellMenuQuiet)
+	sends := h.sendPaths()
+	if len(sends) != 1 || len(sends[0]) != 1 || sends[0][0] != good {
+		t.Fatalf("sends = %v", sends)
+	}
+	if n := len(h.s.snapshot().Links); n != 0 {
+		t.Fatalf("links = %d, want 0", n)
+	}
+}
+
+func TestShellMenuThenAppleEventFlushesSeparately(t *testing.T) {
+	h := newHarness(t)
+	cwd := t.TempDir()
+	f := writeFile(t, cwd, "m.txt")
+	h.s.HandleArgs([]string{"--shell-menu", f}, cwd, SrcSecondInstance)
+	h.clk.advance(100 * time.Millisecond)
+	// Another source flushes the shell-menu batch at once and starts its own.
+	h.s.HandleOpenedFile("/f/apple")
+	if sends := h.sendPaths(); len(sends) != 1 || sends[0][0] != f {
+		t.Fatalf("after the Apple event: sends = %v", sends)
+	}
+	// The shell-menu batch's timer must not fire into the Apple batch: it
+	// still waits its own quiet period.
+	h.clk.advance(openFileQuiet - time.Millisecond)
+	if sends := h.sendPaths(); len(sends) != 1 {
+		t.Fatalf("Apple batch flushed early: sends = %v", sends)
+	}
+	h.clk.advance(time.Millisecond)
+	sends := h.sendPaths()
+	if len(sends) != 2 || len(sends[1]) != 1 || sends[1][0] != "/f/apple" {
+		t.Fatalf("sends = %v", sends)
+	}
+	in := h.intents()
+	if len(in) != 2 || in[0].Source != "shell_menu" || in[1].Source != "apple_event_file" {
+		t.Fatalf("intents = %+v", in)
+	}
+	if h.clk.pending() != 0 {
+		t.Fatal("timer left behind")
+	}
+}
+
+func TestShellMenuWaitsLongerForColdStart(t *testing.T) {
+	h := newHarness(t)
+	cwd := t.TempDir()
+	f1, f2 := writeFile(t, cwd, "a.txt"), writeFile(t, cwd, "b.txt")
+	h.s.HandleArgs([]string{"--shell-menu", f1}, cwd, SrcArgv)
+	h.clk.advance(shellMenuQuiet - 100*time.Millisecond) // the first instance is still starting up
+	h.s.HandleArgs([]string{"--shell-menu", f2}, cwd, SrcSecondInstance)
+	h.clk.advance(shellMenuQuiet)
+	if sends := h.sendPaths(); len(sends) != 1 || len(sends[0]) != 2 {
+		t.Fatalf("sends = %v", sends)
+	}
+}
+
+func TestPlainMultiFileArgvStillSendsImmediately(t *testing.T) {
+	h := newHarness(t)
+	cwd := t.TempDir()
+	writeFile(t, cwd, "x.txt")
+	writeFile(t, cwd, "y.txt")
+	h.s.HandleArgs([]string{"x.txt", "y.txt"}, cwd, SrcArgv)
+	sends := h.sendPaths()
+	if len(sends) != 1 || len(sends[0]) != 2 {
+		t.Fatalf("sends = %v", sends)
+	}
+	in := h.intents()
+	if len(in) != 1 || in[0].Source != "argv" || in[0].Files != 2 {
+		t.Fatalf("intents = %+v", in)
+	}
+}

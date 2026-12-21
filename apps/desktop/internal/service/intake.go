@@ -16,6 +16,11 @@ const (
 
 	openFileQuiet   = 300 * time.Millisecond
 	openFileMaxWait = 2 * time.Second
+	// Explorer starts one process per selected item, all at once on a cold
+	// start, and the forwarded ones only arrive once the first instance is
+	// pumping messages, so the shell menu waits longer for the rest.
+	shellMenuQuiet   = 1500 * time.Millisecond
+	shellMenuMaxWait = 5 * time.Second
 )
 
 // Everything that reaches this file is untrusted OS input: other programs can
@@ -38,6 +43,11 @@ func (s *Service) attention() {
 // anything else. Here every argument that starts with "-" is skipped. If the
 // first argument is an sp2p: URL, it is the only one used, so a program that
 // can inject extra arguments after it gains nothing.
+//
+// The exact argument "--shell-menu" marks a call from the Explorer context-menu
+// verb, which runs one process per selected item. Its paths (links are ignored)
+// go through the coalescer, so the items become one send. The marker changes
+// batching only; it enables nothing else.
 func (s *Service) HandleArgs(args []string, cwd string, src Source) {
 	if len(args) > 0 && hasPrefixFold(args[0], "sp2p:") {
 		// A link intent: only argv[1], and only ever as a link. It is never
@@ -50,10 +60,24 @@ func (s *Service) HandleArgs(args []string, cwd string, src Source) {
 		s.OpenLink(args[0], src)
 		return
 	}
+	shellMenu := false
+	for _, a := range args {
+		if a == "--shell-menu" {
+			shellMenu = true
+			break
+		}
+	}
 	var links, paths []string
 	for _, a := range args {
 		if a == "" || strings.HasPrefix(a, "-") {
 			continue // dropped; never logged
+		}
+		if shellMenu {
+			// The verb only ever passes a path: no link parsing.
+			if _, err := os.Lstat(shellPath(a, cwd)); err == nil {
+				paths = append(paths, filepath.Clean(shellPath(a, cwd)))
+			}
+			continue
 		}
 		if strings.Contains(a, "://") {
 			links = append(links, a)
@@ -77,6 +101,13 @@ func (s *Service) HandleArgs(args []string, cwd string, src Source) {
 	if len(paths) > maxPathsPerBatch {
 		paths = paths[:maxPathsPerBatch]
 	}
+	if shellMenu {
+		s.attention()
+		for _, p := range paths {
+			s.addCoalesced(p, SrcShellMenu)
+		}
+		return
+	}
 	if len(links) > 0 || len(paths) > 0 {
 		s.mu.Lock()
 		s.reportLocked(ReportEvent{Event: "intent", Source: string(src), Links: len(links), Files: len(paths)})
@@ -94,6 +125,13 @@ func (s *Service) HandleArgs(args []string, cwd string, src Source) {
 	}
 }
 
+func shellPath(a, cwd string) string {
+	if filepath.IsAbs(a) {
+		return a
+	}
+	return filepath.Join(cwd, a)
+}
+
 // HandleURL processes a URL delivered by the OS (the macOS kAEGetURL event).
 // Only sp2p: links are used.
 func (s *Service) HandleURL(raw string) {
@@ -109,14 +147,17 @@ func (s *Service) HandleURL(raw string) {
 	s.OpenLink(raw, SrcAppleEventURL)
 }
 
-// coalescer batches macOS openFile: calls. AppKit calls the delegate once per
-// file, so a multi-file Open With arrives as separate calls; they become one
-// send when the calls stop for a moment, or after a maximum wait.
+// coalescer batches per-file calls: macOS openFile: (AppKit calls the delegate
+// once per file) and the Windows shell-menu verb (one process per item). They
+// become one send when the calls stop for a moment, or after a maximum wait.
+// A batch has one source; a path from another source flushes it first.
 type coalescer struct {
 	mu      sync.Mutex
 	paths   []string
+	src     Source
 	first   time.Time
 	timer   stopper
+	gen     uint64 // bumped whenever a batch is taken; a timer only flushes its own
 	stopped bool
 }
 
@@ -133,43 +174,79 @@ func (c *coalescer) stop() {
 // HandleOpenedFile processes one file from an Open With or a Dock drop.
 func (s *Service) HandleOpenedFile(path string) {
 	s.attention()
+	s.addCoalesced(path, SrcAppleEventFile)
+}
+
+func (s *Service) addCoalesced(path string, src Source) {
 	c := &s.coal
 	c.mu.Lock()
+	if c.stopped || path == "" {
+		c.mu.Unlock()
+		return
+	}
+	for len(c.paths) > 0 && c.src != src {
+		c.mu.Unlock()
+		s.flushOpenedFiles() // a different source starts its own batch
+		c.mu.Lock()
+		if c.stopped {
+			c.mu.Unlock()
+			return
+		}
+	}
 	defer c.mu.Unlock()
-	if c.stopped || path == "" || len(c.paths) >= maxPathsPerBatch {
+	if len(c.paths) >= maxPathsPerBatch {
 		return
 	}
 	now := s.clk.Now()
 	if len(c.paths) == 0 {
 		c.first = now
+		c.src = src
 	}
 	c.paths = append(c.paths, path)
 	if c.timer != nil {
 		c.timer.Stop()
 	}
-	d := openFileQuiet
-	if rem := openFileMaxWait - now.Sub(c.first); rem < d {
+	quiet, maxWait := openFileQuiet, openFileMaxWait
+	if c.src == SrcShellMenu {
+		quiet, maxWait = shellMenuQuiet, shellMenuMaxWait
+	}
+	d := quiet
+	if rem := maxWait - now.Sub(c.first); rem < d {
 		d = rem
 	}
 	if d < 0 {
 		d = 0
 	}
-	c.timer = s.clk.AfterFunc(d, s.flushOpenedFiles)
+	gen := c.gen
+	c.timer = s.clk.AfterFunc(d, func() { s.flushBatch(gen, false) })
 }
 
-func (s *Service) flushOpenedFiles() {
+func (s *Service) flushOpenedFiles() { s.flushBatch(0, true) }
+
+// flushBatch sends the pending batch. A timer passes the generation it was
+// armed for (any false), so a timer that fired while a newer batch was being
+// started does nothing.
+func (s *Service) flushBatch(gen uint64, any bool) {
 	c := &s.coal
 	c.mu.Lock()
-	paths := c.paths
+	if !any && gen != c.gen {
+		c.mu.Unlock()
+		return
+	}
+	paths, src := c.paths, c.src
 	c.paths = nil
+	c.gen++
+	if c.timer != nil {
+		c.timer.Stop()
+	}
 	c.timer = nil
 	c.mu.Unlock()
 	if len(paths) == 0 {
 		return
 	}
 	s.mu.Lock()
-	s.reportLocked(ReportEvent{Event: "intent", Source: string(SrcAppleEventFile), Files: len(paths)})
+	s.reportLocked(ReportEvent{Event: "intent", Source: string(src), Files: len(paths)})
 	s.mu.Unlock()
 	s.flush()
-	_, _ = s.SendPaths(paths, SrcAppleEventFile)
+	_, _ = s.SendPaths(paths, src)
 }

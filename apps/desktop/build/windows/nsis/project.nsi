@@ -98,6 +98,19 @@ Section
     WriteRegStr HKCU "Software\Classes\sp2p\DefaultIcon" "" "$INSTDIR\${PRODUCT_EXECUTABLE},0"
     WriteRegStr HKCU "Software\Classes\sp2p\shell\open\command" "" "$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\" $\"%1$\""
 
+    ; Classic context-menu verb for files and folders, HKCU only. Explorer runs
+    ; the command once per selected item (up to 15; more hides the verb);
+    ; --shell-menu lets the app batch those into one send. On Windows 11 it
+    ; sits under "Show more options".
+    DeleteRegKey HKCU "Software\Classes\*\shell\SP2P"
+    WriteRegStr HKCU "Software\Classes\*\shell\SP2P" "" "Send with SP2P"
+    WriteRegStr HKCU "Software\Classes\*\shell\SP2P" "Icon" "$INSTDIR\${PRODUCT_EXECUTABLE},0"
+    WriteRegStr HKCU "Software\Classes\*\shell\SP2P\command" "" "$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\" --shell-menu $\"%1$\""
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\SP2P"
+    WriteRegStr HKCU "Software\Classes\Directory\shell\SP2P" "" "Send with SP2P"
+    WriteRegStr HKCU "Software\Classes\Directory\shell\SP2P" "Icon" "$INSTDIR\${PRODUCT_EXECUTABLE},0"
+    WriteRegStr HKCU "Software\Classes\Directory\shell\SP2P\command" "" "$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\" --shell-menu $\"%1$\""
+
     !insertmacro wails.writeUninstaller
 SectionEnd
 
@@ -114,6 +127,8 @@ Section "uninstall"
 
     SetRegView 64
     DeleteRegKey HKCU "Software\Classes\sp2p"
+    DeleteRegKey HKCU "Software\Classes\*\shell\SP2P"
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\SP2P"
 
     !insertmacro wails.deleteUninstaller
 SectionEnd

@@ -7,8 +7,9 @@
 #
 # Install mode asserts: the exe under $env:LOCALAPPDATA\Programs\SP2P and its
 # SHA-256 equals the built exe; HKCU sp2p protocol key with the exact quoted
-# command; nothing under HKLM; the Send To shortcut targets the exe; the HKCU
-# uninstall entry. -Uninstalled asserts the protocol key, the Send To link and
+# command; the HKCU "Send with SP2P" context-menu verbs for files and folders
+# with the exact quoted command; nothing under HKLM; the Send To shortcut targets the exe; the HKCU
+# uninstall entry. -Uninstalled asserts the protocol key, the verbs, the Send To link and
 # the uninstall entry are gone.
 param(
     [string]$BuiltExe,
@@ -20,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\SP2P'
 $exe = Join-Path $installDir 'sp2p-desktop.exe'
 $protoKey = 'HKCU:\Software\Classes\sp2p'
+$menuKeys = @('HKCU:\Software\Classes\*\shell\SP2P', 'HKCU:\Software\Classes\Directory\shell\SP2P')
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SP2P'
 $sendToLink = Join-Path ([Environment]::GetFolderPath('SendTo')) 'SP2P.lnk'
 
@@ -35,6 +37,7 @@ function Check([bool]$condition, [string]$what) {
 
 if ($Uninstalled) {
     Check (-not (Test-Path -LiteralPath $protoKey)) 'HKCU sp2p protocol key removed'
+    foreach ($k in $menuKeys) { Check (-not (Test-Path -LiteralPath $k)) "context-menu key removed ($k)" }
     Check (-not (Test-Path -LiteralPath $sendToLink)) 'Send To shortcut removed'
     Check (-not (Test-Path -LiteralPath $uninstallKey)) 'HKCU uninstall entry removed'
     Check (-not (Test-Path -LiteralPath $exe)) 'installed exe removed'
@@ -59,6 +62,18 @@ if ($Uninstalled) {
         }
         $want = '"' + $exe + '" "%1"'
         Check ($cmd -ceq $want) "shell\open\command is exactly the quoted command (got: $cmd)"
+    }
+    foreach ($k in $menuKeys) {
+        # -LiteralPath: the key name contains "*".
+        Check (Test-Path -LiteralPath $k) "context-menu key exists ($k)"
+        $cmdKey = "$k\command"
+        $cmd = $null
+        if (Test-Path -LiteralPath $cmdKey) { $cmd = (Get-Item -LiteralPath $cmdKey).GetValue('') }
+        $want = '"' + $exe + '" --shell-menu "%1"'
+        Check ($cmd -ceq $want) "context-menu command is exactly the quoted command (got: $cmd)"
+        if (Test-Path -LiteralPath $k) {
+            Check ((Get-Item -LiteralPath $k).GetValue('') -ceq 'Send with SP2P') "context-menu label is 'Send with SP2P'"
+        }
     }
     Check (-not (Test-Path 'HKLM:\Software\Classes\sp2p')) 'HKLM sp2p protocol key is absent'
     Check (-not (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SP2P')) 'HKLM uninstall entry is absent'

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 #
 # S1 Windows launch tests (gate G2/G3/G4): cold and warm sp2p:// delivery,
-# Send To argv with two files giving one send, single-instance forwarding.
+# Send To argv with two files giving one send, the Explorer context-menu verb
+# (two --shell-menu processes giving one send), single-instance forwarding.
 # Assertions are hard; screenshots are best effort. Run against the INSTALLED
 # exe, in an interactive session (CI runner).
 #
@@ -255,6 +256,29 @@ try {
     Wait-ProcCount 1 15 'one process after Send To'
     Save-Capture '03-send-sendto'
     Pass 'Send To with 2 files gave one send; the second process exited; one process remains'
+
+    Write-Host '== c2. context-menu verb simulation, one process per item'
+    Reset-Report
+    $m1 = Start-Process -FilePath $Exe -PassThru -ArgumentList @('--shell-menu', '"' + $f1 + '"')
+    $m2 = Start-Process -FilePath $Exe -PassThru -ArgumentList @('--shell-menu', '"' + $f2 + '"')
+    foreach ($m in @($m1, $m2)) {
+        if (-not $m.WaitForExit(15000)) {
+            Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue
+            Fail 'a --shell-menu process did not exit within 15s'
+        }
+    }
+    [void](Wait-Report 'shell_menu intent with 2 files' 30 {
+        param($e) $e.event -eq 'intent' -and $e.source -eq 'shell_menu' -and $e.files -eq 2 -and $e.pid -eq $mainPid })
+    [void](Wait-Report 'one send, 2 items, waiting' 30 {
+        param($e) $e.event -eq 'send' -and $e.status -eq 'waiting' -and $e.items -eq 2 })
+    Start-Sleep -Seconds 2 # a split delivery would show up as a second send by now
+    $sends = @(Read-Report | Where-Object { $_.event -eq 'send' })
+    $ids = @($sends | ForEach-Object { $_.id } | Sort-Object -Unique)
+    if ($ids.Count -ne 1) { Fail "the context-menu verb produced $($ids.Count) sends, want 1" }
+    if (@($sends | Where-Object { $_.items -ne 2 }).Count -gt 0) { Fail 'a send had items != 2' }
+    Wait-ProcCount 1 15 'one process after the context-menu verb'
+    Save-Capture '03b-send-shell-menu'
+    Pass 'context-menu verb with 2 items gave one send; the extra processes exited; one process remains'
 
     Write-Host '== d. warm sp2p:// URL (B)'
     $b = Start-Sender 'B'
