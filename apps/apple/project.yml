@@ -55,6 +55,9 @@ targets:
         # photos to send uses PhotosPicker, which runs out of process and needs
         # no usage description or permission.
         NSPhotoLibraryAddUsageDescription: SP2P saves photos and videos you receive to your library when you tap Save to Photos.
+        # iOS 26+ continued processing for transfers (ContinuedProcessing.swift);
+        # keep in sync with ContinuedProcessing.identifierPrefix.
+        BGTaskSchedulerPermittedIdentifiers: [io.zyno.sp2p.transfer.*]
         # Direct (LAN) candidates: iOS shows the Local Network prompt.
         NSLocalNetworkUsageDescription: SP2P connects directly to the other device on your network when it can.
         # TODO(owner): pion's mDNS candidates use raw multicast UDP, not Bonjour

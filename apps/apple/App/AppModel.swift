@@ -12,7 +12,10 @@ import UIKit
 @Observable
 final class AppModel {
     private(set) var screen: Screen = .home {
-        didSet { updateIdleTimer() }
+        didSet {
+            updateIdleTimer()
+            syncBackground(from: oldValue)
+        }
     }
     /// A transient message shown above the current screen.
     var notice: String?
@@ -31,12 +34,18 @@ final class AppModel {
     private var loadTask: Task<Void, Never>?
     /// The staging dir of the photo send in progress; deleted when it ends.
     private var stagingDir: URL?
+    /// Background grace period and notices; nil in fake mode.
+    private let grace: BackgroundGrace?
+    private let continued = ContinuedProcessing()
 
     init(fakeState: String? = nil) {
         var config = SP2PConfiguration()
         // Dev/test override for a local server (see apps/apple/README.md).
         if let s = UserDefaults.standard.string(forKey: "SP2PServer"), !s.isEmpty { config.serverURL = s }
         client = SP2PClient(configuration: config)
+        let fake = fakeState.flatMap { FakeData.screen(named: $0) } != nil
+        let grace = fake ? nil : BackgroundGrace(host: UIApplication.shared, notifier: SystemNotifier())
+        self.grace = grace
         if UserDefaults.standard.string(forKey: "SP2PFakeState") == nil { SendStaging.purgeStale() }
         if let fakeState, let s = FakeData.screen(named: fakeState) {
             isFake = true
@@ -48,6 +57,12 @@ final class AppModel {
             fakeName = nil
             clock = .live
         }
+        continued.onExpire = { [weak grace] in grace?.continuedExpired() }
+    }
+
+    /// The scene went to the foreground: clear stale notices, allow a new grace period.
+    func didBecomeActive() {
+        grace?.didBecomeActive()
     }
 
     var serverURL: String { client.configuration.serverURL }
@@ -321,6 +336,20 @@ final class AppModel {
         let v = try? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return v?.volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    /// Starts, updates and ends the background grace period (and the optional
+    /// iOS 26 continued task) as the screen changes.
+    private func syncBackground(from old: Screen) {
+        guard let grace, !isFake else { return }
+        grace.continuedActive = continued.isRunning
+        grace.update(from: old, to: screen)
+        continued.sync(screen, inBackground: UIApplication.shared.isInBackground)
+        grace.continuedActive = continued.isRunning
+    }
+
+    func didEnterBackground() {
+        grace?.didEnterBackground()
     }
 
     /// Keep the screen on only while a transfer needs the app open.
