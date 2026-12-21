@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: MIT
+
+import Observation
+import SP2PKit
+import SwiftUI
+import UIKit
+
+/// The single screen's state and the actions that drive it. In fake mode
+/// (`-SP2PFakeState`) it shows fixed data and never touches the network.
+@MainActor
+@Observable
+final class AppModel {
+    private(set) var screen: Screen = .home {
+        didSet { updateIdleTimer() }
+    }
+    /// A transient message shown above the current screen.
+    var notice: String?
+    private(set) var updateAvailable: String?
+    let clock: AppClock
+    let isFake: Bool
+
+    private let client: SP2PClient
+    private var link: SP2PLink?
+    private var preview: SP2PPreview?
+    private var previewTask: Task<Void, Never>?
+    private var transfer: SP2PTransfer?
+    private var eventTask: Task<Void, Never>?
+
+    init(fakeState: String? = nil) {
+        var config = SP2PConfiguration()
+        // Dev/test override for a local server (see apps/apple/README.md).
+        if let s = UserDefaults.standard.string(forKey: "SP2PServer"), !s.isEmpty { config.serverURL = s }
+        client = SP2PClient(configuration: config)
+        if let fakeState, let s = FakeData.screen(named: fakeState) {
+            isFake = true
+            clock = .fixed
+            screen = s
+        } else {
+            isFake = false
+            clock = .live
+        }
+    }
+
+    var serverURL: String { client.configuration.serverURL }
+
+    /// Where received files are saved: Documents/Received (visible in Files).
+    static var receivedDir: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Received", isDirectory: true)
+    }
+
+    // MARK: Opening a link
+
+    func openLink(_ input: String) {
+        guard !isFake else { return }
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if case .home = screen {} else {
+            notice = "Finish or cancel the current transfer first."
+            return
+        }
+        notice = nil
+        let parsed: SP2PLink
+        do {
+            parsed = try SP2PLink.parse(trimmed, defaultServer: serverURL)
+        } catch {
+            notice = SP2PError(code: "invalid_link", message: (error as? SP2PError)?.message).message
+            return
+        }
+        link = parsed
+        preview = nil
+        screen = .link(
+            LinkState(
+                status: .loading, host: parsed.host,
+                defaultServer: parsed.isDefaultServer(serverURL), postQuantum: parsed.postQuantum))
+        fetchPreview()
+    }
+
+    private func fetchPreview() {
+        guard let link else { return }
+        previewTask?.cancel()
+        previewTask = Task { [client] in
+            do {
+                let p = try await client.fetchPreview(link: link)
+                if Task.isCancelled { return }
+                self.preview = p
+                self.updateLink {
+                    $0.status = .ready
+                    $0.name = p.name
+                    $0.size = p.size
+                    $0.isFolder = p.isFolder
+                    $0.fileCount = p.fileCount
+                    $0.error = nil
+                }
+            } catch {
+                if Task.isCancelled { return }
+                let e = error as? SP2PError ?? SP2PError(code: "internal")
+                self.updateLink {
+                    $0.status = e.isSoftPreviewFailure ? .unavailable : .failed
+                    $0.error = ErrorInfo(e)
+                }
+            }
+        }
+    }
+
+    private func updateLink(_ f: (inout LinkState) -> Void) {
+        guard case .link(var l) = screen else { return }
+        f(&l)
+        screen = .link(l)
+    }
+
+    func retryPreview() {
+        updateLink {
+            $0.status = .loading
+            $0.error = nil
+        }
+        fetchPreview()
+    }
+
+    func accept() {
+        guard let link, case .link(let l) = screen, l.status == .ready || l.status == .unavailable else { return }
+        var t = TransferState(kind: .receive, status: .connecting)
+        t.host = l.host
+        t.name = l.name
+        t.size = l.size
+        t.isFolder = l.isFolder
+        t.fileCount = l.fileCount
+        do {
+            let tr = try client.startReceive(
+                link: link, approvedPreview: l.status == .ready ? preview : nil,
+                outputDir: Self.receivedDir, maxBytes: Self.freeSpace)
+            screen = .transfer(t)
+            consume(tr)
+        } catch {
+            fail(error, kind: .receive, base: t)
+        }
+    }
+
+    func decline() {
+        previewTask?.cancel()
+        link = nil
+        preview = nil
+        screen = .home
+    }
+
+    // MARK: Sending
+
+    func startSend(urls: [URL]) {
+        guard !isFake, !urls.isEmpty else { return }
+        notice = nil
+        var t = TransferState(kind: .send, status: .preparing)
+        t.name = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) items"
+        t.fileCount = Int64(urls.count)
+        do {
+            let tr = try client.startSend(urls: urls)
+            screen = .transfer(t)
+            consume(tr)
+        } catch {
+            fail(error, kind: .send, base: t)
+        }
+    }
+
+    // MARK: Transfer control
+
+    func cancel() {
+        transfer?.cancel()
+    }
+
+    func approve(_ allow: Bool) { transfer?.approve(allow) }
+    func answerRelay(_ allow: Bool) { transfer?.answerRelay(allow) }
+
+    /// Leaves a finished or failed screen (and abandons a running transfer).
+    func dismiss() {
+        transfer?.cancel()
+        eventTask?.cancel()
+        transfer = nil
+        link = nil
+        preview = nil
+        screen = .home
+    }
+
+    private func fail(_ error: Error, kind: TransferState.Kind, base: TransferState) {
+        var t = base
+        t.kind = kind
+        let e = error as? SP2PError ?? SP2PError(code: "internal")
+        t.error = ErrorInfo(e)
+        t.status = e.isCancelled ? .cancelled : .failed
+        screen = .transfer(t)
+    }
+
+    private func consume(_ tr: SP2PTransfer) {
+        transfer = tr
+        eventTask?.cancel()
+        eventTask = Task {
+            for await event in tr.events {
+                if case .updateAvailable(let v) = event {
+                    if SP2PClient.isNewer(v, than: updateAvailable ?? SP2PConfiguration.bundleVersion) {
+                        updateAvailable = v
+                    }
+                    continue
+                }
+                guard case .transfer(var t) = screen else { continue }
+                t.apply(event)
+                screen = .transfer(t)
+            }
+        }
+    }
+
+    // MARK: Helpers
+
+    private static var freeSpace: Int64 {
+        let v = try? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return v?.volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    /// Keep the screen on only while a transfer needs the app open.
+    private func updateIdleTimer() {
+        guard !isFake else { return }
+        var busy = false
+        if case .transfer(let t) = screen { busy = t.isActive }
+        UIApplication.shared.isIdleTimerDisabled = busy
+    }
+}

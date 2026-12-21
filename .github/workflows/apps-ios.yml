@@ -1,0 +1,105 @@
+name: Apps iOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/apple/**"
+      - "appcore/**"
+      - "internal/**"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/apps/**"
+      - ".github/workflows/apps-ios.yml"
+  pull_request:
+    paths:
+      - "apps/apple/**"
+      - "appcore/**"
+      - "internal/**"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/apps/**"
+      - ".github/workflows/apps-ios.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The simulator runtime the runner image ships. The plan targets an
+  # iPhone 17; macos-15 images carry iPhone 16-era simulators, so this is the
+  # newest device name that exists there. Raise it with the runner image.
+  SIM_DESTINATION: platform=iOS Simulator,name=iPhone 16
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Install xcodegen
+        run: brew install xcodegen
+      - name: Build Appcore.xcframework and generate the project
+        run: apps/apple/scripts/build.sh "0.1.0-ci.${GITHUB_SHA::8}"
+      - name: Build the app
+        working-directory: apps/apple
+        run: |
+          xcodebuild build -project SP2P.xcodeproj -scheme SP2P \
+            -destination "$SIM_DESTINATION" -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Test (SP2PKit unit tests and screenshot UI tests)
+        working-directory: apps/apple
+        run: |
+          xcodebuild test -project SP2P.xcodeproj -scheme SP2P \
+            -destination "$SIM_DESTINATION" -derivedDataPath build/dd \
+            -resultBundlePath build/test.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Export screenshots
+        if: always()
+        run: |
+          if [ -d apps/apple/build/test.xcresult ]; then
+            apps/apple/scripts/export-screenshots.sh apps/apple/build/test.xcresult apps/apple/build/screenshots
+          fi
+      - name: Upload screenshots
+        id: shots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots-ios-simulator
+          path: apps/apple/build/screenshots
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Summary
+        if: always()
+        env:
+          ARTIFACT_URL: ${{ steps.shots.outputs.artifact-url }}
+        run: |
+          {
+            echo "### iOS simulator screenshots"
+            echo
+            if [ -n "${ARTIFACT_URL:-}" ]; then
+              echo "Screenshots: [download the artifact](${ARTIFACT_URL})"
+              echo
+            fi
+            echo "| State | Light | Dark |"
+            echo "|---|---|---|"
+            for name in 01-home 02-send-waiting 03-send-verify 04-receive-preview \
+              05-receive-nondefault-host 06-relay-prompt 07-receive-progress \
+              08-receive-done 09-error-wrong-code 10-error-expired; do
+              row="| $name |"
+              for mode in light dark; do
+                if [ -s "apps/apple/build/screenshots/$name-$mode.png" ]; then row="$row ✓ |"; else row="$row ✗ |"; fi
+              done
+              echo "$row"
+            done
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"

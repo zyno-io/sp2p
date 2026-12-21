@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: MIT
+#
+# XcodeGen spec. The generated SP2P.xcodeproj and App/Info.plist are not
+# committed: run scripts/build.sh (or `xcodegen generate`) to produce them.
+name: SP2P
+options:
+  bundleIdPrefix: io.zyno
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+packages:
+  SP2PKit:
+    path: Packages/SP2PKit
+targets:
+  SP2P:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: SP2PKit
+        product: SP2PKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.zyno.sp2p
+        PRODUCT_NAME: SP2P
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_PREVIEWS: YES
+        # Simulator-only for now: signing is configured by the owner.
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: SP2P
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # sp2p://host/r#code opens the app.
+        CFBundleURLTypes:
+          - CFBundleURLName: io.zyno.sp2p
+            CFBundleURLSchemes: [sp2p]
+        # Received files go to Documents/Received, visible in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # Direct (LAN) candidates: iOS shows the Local Network prompt.
+        NSLocalNetworkUsageDescription: SP2P connects directly to the other device on your network when it can.
+        # TODO(owner): pion's mDNS candidates use raw multicast UDP, not Bonjour
+        # service browsing, so NSBonjourServices is not set. Sending/receiving
+        # multicast on a device needs the restricted
+        # com.apple.developer.networking.multicast entitlement; request it
+        # from Apple before relying on mDNS candidates (the simulator is fine).
+        # TODO(owner): ITSAppUsesNonExemptEncryption is intentionally unset.
+        # Decide the export-compliance answer (the app uses AES-256-GCM and
+        # X25519) and set it before the first TestFlight upload.
+        # TODO(owner): universal links (https://sp2p.io/r#...) need the
+        # Associated Domains entitlement and an apple-app-site-association file.
+  SP2PKitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [KitTests]
+    dependencies:
+      - target: SP2P
+      - package: SP2PKit
+        product: SP2PKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.zyno.sp2p.kittests
+        GENERATE_INFOPLIST_FILE: YES
+  SP2PUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: SP2P
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.zyno.sp2p.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  SP2P:
+    build:
+      targets:
+        SP2P: all
+    test:
+      targets: [SP2PKitTests, SP2PUITests]
