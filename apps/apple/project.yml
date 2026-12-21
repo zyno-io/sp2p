@@ -35,9 +35,11 @@ targets:
         INFOPLIST_FILE: App/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES
-        # Automatic locally; CI/TestFlight signing (fastlane match) is a later slice.
+        # Automatic locally; the TestFlight lane (fastlane/Fastfile) overrides it to
+        # Manual with the match profile on the command line.
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: App/SP2P.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: App/Info.plist
       properties:
@@ -45,6 +47,10 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        # Required by App Store validation; the actual icon is App/Assets.xcassets/AppIcon.
+        CFBundleIconName: AppIcon
+        # iPhone: the app is portrait + landscape; iPad: all four, so multitasking
+        # needs no UIRequiresFullScreen.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         # sp2p://host/r#code opens the app.
@@ -71,7 +77,8 @@ targets:
         # simulator is fine without it).
         # TODO(owner): ITSAppUsesNonExemptEncryption is intentionally unset.
         # Decide the export-compliance answer (the app uses AES-256-GCM and
-        # X25519) and set it before the first TestFlight upload.
+        # X25519) and set it. While unset, every TestFlight build asks the
+        # export-compliance question in App Store Connect before it can be tested.
   SP2PKitTests:
     type: bundle.unit-test
     platform: iOS

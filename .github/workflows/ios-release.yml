@@ -1,0 +1,148 @@
+name: iOS release (TestFlight)
+
+# ios-vX.Y.Z[-suffix] tags (or a manual run from main with a version input)
+# build a signed App Store IPA and upload it to TestFlight. Nothing is
+# submitted for review. Signing comes from fastlane match (read-only) in the
+# Signal24 match repo; see apps/apple/README.md "TestFlight releases".
+#
+# Build number: CFBundleVersion = github.run_number + BUILD_NUMBER_OFFSET.
+# run_number is per workflow (this file), so it only ever increases; the offset
+# keeps it above any build number uploaded by hand before this workflow
+# existed. Raise the offset (never lower it) if App Store Connect ever rejects
+# a build number as already used.
+#
+# Does not collide with release.yml (`v*`) or desktop-release.yml (`desktop-v*`):
+# tag filters match the whole tag name.
+on:
+  push:
+    tags: ["ios-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, X.Y.Z or X.Y.Z-suffix (run from main)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sp2p-ios-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BUILD_NUMBER_OFFSET: "1000"
+
+jobs:
+  testflight:
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Parse the version
+        id: parse
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$REF" != refs/heads/main ]; then
+              echo "::error::Manual runs must be dispatched from main (got $REF)"
+              exit 1
+            fi
+            VERSION="${INPUT_VERSION#ios-v}"
+          else
+            VERSION="${REF_NAME#ios-v}"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$VERSION' is not X.Y.Z[-suffix]"
+            exit 1
+          fi
+          MARKETING_VERSION="${VERSION%%-*}"
+          BUILD_NUMBER=$((GITHUB_RUN_NUMBER + BUILD_NUMBER_OFFSET))
+          {
+            echo "version=$VERSION"
+            echo "marketing=$MARKETING_VERSION"
+            echo "build=$BUILD_NUMBER"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION -> MARKETING_VERSION $MARKETING_VERSION, build $BUILD_NUMBER"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # Same toolchain as apps-ios.yml (the app needs nothing newer than iOS 17 APIs).
+      - name: Select Xcode 26.3
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          xcodebuild -version
+      - name: Install xcodegen
+        run: brew install xcodegen
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: apps/apple
+
+      - name: Build Appcore.xcframework and generate the project
+        timeout-minutes: 25
+        env:
+          VERSION: ${{ steps.parse.outputs.version }}
+        run: apps/apple/scripts/build.sh "$VERSION"
+
+      # Read-only deploy key for the match repo. known_hosts is pinned: no
+      # ssh-keyscan at runtime.
+      - name: Pin git.s24.dev host key
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo 'git.s24.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKGhZ8KIuOpD+vSV1kbqhOEuHl33jp5RmCD2JBF7jwuk' >> ~/.ssh/known_hosts
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.MATCH_GIT_SSH_KEY }}
+
+      - name: Sign, build and upload to TestFlight
+        timeout-minutes: 30
+        working-directory: apps/apple
+        env:
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          MARKETING_VERSION: ${{ steps.parse.outputs.marketing }}
+          BUILD_NUMBER: ${{ steps.parse.outputs.build }}
+          GIT_SSH_COMMAND: ssh -o StrictHostKeyChecking=yes -o BatchMode=yes
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          FASTLANE_HIDE_CHANGELOG: "1"
+          FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: "60"
+        run: bundle exec fastlane beta
+
+      - name: Upload IPA and dSYMs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sp2p-ios-${{ steps.parse.outputs.version }}-${{ steps.parse.outputs.build }}
+          path: |
+            apps/apple/build/ipa/*.ipa
+            apps/apple/build/ipa/*.dSYM.zip
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Summary
+        if: always()
+        env:
+          VERSION: ${{ steps.parse.outputs.version }}
+          MARKETING: ${{ steps.parse.outputs.marketing }}
+          BUILD: ${{ steps.parse.outputs.build }}
+        run: |
+          {
+            echo "### iOS TestFlight"
+            echo
+            echo "Version $VERSION (MARKETING_VERSION $MARKETING, build $BUILD)."
+            echo "While App Store Connect processes the build, answer the export-compliance question there."
+          } >> "$GITHUB_STEP_SUMMARY"
