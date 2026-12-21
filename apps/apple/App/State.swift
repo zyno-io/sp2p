@@ -67,6 +67,8 @@ struct TransferState: Equatable {
     var durationMs: Int64 = 0
     var error: ErrorInfo?
     var host = ""
+    /// Photos copied so far while a photo send is preparing (of `fileCount`).
+    var prepDone: Int64 = 0
     /// Status before a relay prompt, restored when it is answered or withdrawn.
     var statusBeforeRelay: Status?
 

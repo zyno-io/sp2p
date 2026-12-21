@@ -18,6 +18,11 @@ struct TransferCard: View {
         switch transfer.status {
         case .preparing:
             Card(kicker: kicker, title: "Preparing…", subtitle: transfer.name) {
+                if send && transfer.fileCount > 0 {
+                    ProgressView(value: Double(transfer.prepDone), total: Double(transfer.fileCount))
+                    Text("Copying \(min(transfer.prepDone + 1, transfer.fileCount)) of \(transfer.fileCount)…")
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
                 cancelButton("Cancel")
             }
         case .waiting:
@@ -112,11 +117,17 @@ struct TransferCard: View {
                     if !detail.isEmpty { Text("(\(detail))").foregroundStyle(.secondary) }
                 } else {
                     Text("Saved \(transfer.name)").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-                    Text("SP2P › Received in the Files app").font(.subheadline).foregroundStyle(.secondary)
+                    Text(transfer.isFolder
+                         ? "The folder is in SP2P › Received in the Files app"
+                         : "SP2P › Received in the Files app")
+                        .font(.subheadline).foregroundStyle(.secondary)
                     if !meta.isEmpty { Text(meta).font(.footnote).foregroundStyle(.secondary) }
                 }
             }
             .frame(maxWidth: .infinity)
+            if !send && !transfer.savedPath.isEmpty {
+                SaveActions(transfer: transfer)
+            }
             ActionRow {
                 if !send && !transfer.savedPath.isEmpty {
                     ShareLink(item: URL(fileURLWithPath: transfer.savedPath)) {
@@ -180,6 +191,75 @@ struct WaitingCard: View {
                 }
                 Button("Stop sharing", role: .destructive) { model.cancel() }
             }
+        }
+    }
+}
+
+/// Save a received file to Photos (a single image or video) or to Files.
+struct SaveActions: View {
+    var transfer: TransferState
+    @Environment(\.openURL) private var openURL
+    @State private var photoResult: PhotoSaver.Outcome?
+    @State private var savingPhoto = false
+    @State private var exporting = false
+    @State private var exported = false
+
+    private var url: URL { URL(fileURLWithPath: transfer.savedPath) }
+    private var media: ReceivedMedia.Kind? {
+        ReceivedMedia.kind(path: transfer.savedPath, isFolder: transfer.isFolder, fileCount: transfer.fileCount)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ActionRow {
+                if let media {
+                    Button {
+                        savingPhoto = true
+                        Task {
+                            photoResult = await PhotoSaver.save(url, kind: media)
+                            savingPhoto = false
+                        }
+                    } label: {
+                        Label(media == .photo ? "Save to Photos" : "Save video to Photos", systemImage: "photo.badge.plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .primaryAction()
+                    .disabled(savingPhoto || photoResult == .saved)
+                }
+                if !transfer.isFolder {
+                    Button {
+                        exporting = true
+                    } label: {
+                        Label("Save to Files…", systemImage: "folder.badge.plus").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(FillButtonStyle())
+                }
+            }
+            switch photoResult {
+            case .saved:
+                Text("Saved to Photos.").font(.subheadline).foregroundStyle(.green)
+            case .denied:
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("SP2P can't add to Photos. Allow it in Settings › SP2P › Photos.")
+                        .font(.subheadline).foregroundStyle(.red)
+                    Button("Open Settings") {
+                        if let s = URL(string: UIApplication.openSettingsURLString) { openURL(s) }
+                    }
+                    .font(.subheadline)
+                }
+            case .failed(let m):
+                Text("Couldn't save to Photos: \(m)").font(.subheadline).foregroundStyle(.red)
+            case nil:
+                EmptyView()
+            }
+            if exported { Text("Saved to Files.").font(.subheadline).foregroundStyle(.green) }
+        }
+        .sheet(isPresented: $exporting) {
+            FileExporter(url: url) { ok in
+                exporting = false
+                if ok { exported = true }
+            }
+            .ignoresSafeArea()
         }
     }
 }

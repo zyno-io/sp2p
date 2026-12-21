@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import Observation
+import PhotosUI
 import SP2PKit
 import SwiftUI
 import UIKit
@@ -27,12 +28,16 @@ final class AppModel {
     private var previewTask: Task<Void, Never>?
     private var transfer: SP2PTransfer?
     private var eventTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
+    /// The staging dir of the photo send in progress; deleted when it ends.
+    private var stagingDir: URL?
 
     init(fakeState: String? = nil) {
         var config = SP2PConfiguration()
         // Dev/test override for a local server (see apps/apple/README.md).
         if let s = UserDefaults.standard.string(forKey: "SP2PServer"), !s.isEmpty { config.serverURL = s }
         client = SP2PClient(configuration: config)
+        if UserDefaults.standard.string(forKey: "SP2PFakeState") == nil { SendStaging.purgeStale() }
         if let fakeState, let s = FakeData.screen(named: fakeState) {
             isFake = true
             fakeName = fakeState
@@ -162,13 +167,84 @@ final class AppModel {
             screen = .transfer(t)
             consume(tr)
         } catch {
+            endStaging()
             fail(error, kind: .send, base: t)
         }
+    }
+
+    /// Sends photos and videos from the picker: each original is copied into a
+    /// staging dir (the picker's temp file is only valid while it loads), then
+    /// the usual send runs over the staged files.
+    func startPhotoSend(items: [PhotosPickerItem]) {
+        guard !isFake, !items.isEmpty else { return }
+        guard case .home = screen else { return }
+        notice = nil
+        var t = TransferState(kind: .send, status: .preparing)
+        t.name = items.count == 1 ? "1 photo or video" : "\(items.count) photos and videos"
+        t.fileCount = Int64(items.count)
+        let dir: URL
+        do {
+            dir = try SendStaging.begin()
+        } catch {
+            notice = "Couldn't prepare the selection. Check free space and try again."
+            return
+        }
+        stagingDir = dir
+        screen = .transfer(t)
+        loadTask?.cancel()
+        loadTask = Task {
+            var urls: [URL] = []
+            for (i, item) in items.enumerated() {
+                var picked: PickedFile?
+                do { picked = try await item.loadTransferable(type: PickedFile.self) } catch { picked = nil }
+                if Task.isCancelled { return }
+                guard let picked else {
+                    self.abortPhotoSend("Couldn't load item \(i + 1) of \(items.count) from your library. It may be in iCloud and unavailable offline. Nothing was sent.")
+                    return
+                }
+                urls.append(picked.url)
+                self.updateTransfer { $0.prepDone = Int64(i + 1) }
+            }
+            self.loadTask = nil
+            self.beginStagedSend(urls: urls)
+        }
+    }
+
+    private func abortPhotoSend(_ message: String) {
+        loadTask = nil
+        endStaging()
+        screen = .home
+        notice = message
+    }
+
+    private func beginStagedSend(urls: [URL]) {
+        guard case .transfer(var t) = screen, t.status == .preparing else { return }
+        t.name = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) items"
+        do {
+            let tr = try client.startSend(urls: urls)
+            screen = .transfer(t)
+            consume(tr)
+        } catch {
+            endStaging()
+            fail(error, kind: .send, base: t)
+        }
+    }
+
+    private func endStaging() {
+        SendStaging.end(stagingDir)
+        stagingDir = nil
     }
 
     // MARK: Transfer control
 
     func cancel() {
+        if loadTask != nil {
+            loadTask?.cancel()
+            loadTask = nil
+            endStaging()
+            screen = .home
+            return
+        }
         transfer?.cancel()
     }
 
@@ -192,6 +268,9 @@ final class AppModel {
 
     /// Leaves a finished or failed screen (and abandons a running transfer).
     func dismiss() {
+        loadTask?.cancel()
+        loadTask = nil
+        endStaging()
         transfer?.cancel()
         eventTask?.cancel()
         transfer = nil
@@ -224,6 +303,8 @@ final class AppModel {
                 t.apply(event)
                 screen = .transfer(t)
             }
+            // The send is over (done, failed or cancelled): the staged copies can go.
+            if tr === self.transfer { self.endStaging() }
         }
     }
 

@@ -41,6 +41,22 @@ launch argument `-SP2PServer http://127.0.0.1:8080`. Received files land in
 
 Open a link in a booted simulator: `xcrun simctl openurl booted 'sp2p://host/r#code'`.
 
+## Photos and Files
+
+- **Send photos:** `PhotosPicker` with `.current` encoding sends originals
+  (HEIC/HEVC) untranscoded. The picker runs out of process, so no Photos read
+  permission or usage string is needed. Each item is copied inside the load
+  callback into `tmp/SP2PSend/<uuid>/` (`App/Staging.swift`); the dir is deleted
+  when the send finishes, fails or is cancelled, and stale dirs on launch. If any
+  item fails to load (for example iCloud-only and offline) the whole send is
+  aborted with a notice.
+- **Receive:** a single image or video (by UTType of the saved file) gets
+  "Save to Photos" (add-only; `NSPhotoLibraryAddUsageDescription`). Any single
+  file also gets "Save to Files…" (copy via the document picker). Folders stay in
+  Documents/Received, visible in Files. The simulator's Photos library accepts
+  adds; permission-denied is only testable by resetting it
+  (`xcrun simctl privacy booted revoke photos-add io.zyno.sp2p`).
+
 ## Fake states (screenshots)
 
 `-SP2PFakeState <name>` renders a state from fixed data with a fixed clock
@@ -48,7 +64,8 @@ Open a link in a booted simulator: `xcrun simctl openurl booted 'sp2p://host/r#c
 
 `01-home`, `02-send-waiting`, `03-send-verify`, `04-receive-preview`,
 `05-receive-nondefault-host`, `06-relay-prompt`, `07-receive-progress`,
-`08-receive-done`, `09-error-wrong-code`, `10-error-expired`.
+`08-receive-done`, `09-error-wrong-code`, `10-error-expired`,
+`11-receive-done-photo` (Save to Photos / Save to Files), `12-send-preparing-photos`.
 
 `UITests/ScreenshotTests` launches each in light and dark and attaches
 `<state>-<light|dark>` screenshots. CI (`.github/workflows/apps-ios.yml`)
@@ -56,7 +73,8 @@ uploads them as `screenshots-ios-simulator`.
 
 ## TODO
 
-- PhotosPicker for sending photos and videos.
+- Photos: no Live Photo pairing (the HEIC and its MOV are sent as picked), no per-item
+  retry when a library item fails to load.
 - Owner decisions in `project.yml` comments: `ITSAppUsesNonExemptEncryption`,
   multicast entitlement for mDNS candidates, universal links, signing.
 - Background execution: a transfer stops if the app is suspended.
