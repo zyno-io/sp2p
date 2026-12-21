@@ -164,8 +164,9 @@ func (r *recorder) OnComplete(total, ms int64, saved string) {
 	r.savedPath = saved
 	r.closed.Store(true)
 }
-func (r *recorder) OnError(code, msg string) {
-	defer r.enter("error " + code + ": " + msg)()
+func (r *recorder) OnError(code, msg, detail string) {
+	// The detail is recorded too, so seed-leak checks over events cover it.
+	defer r.enter("error " + code + ": " + msg + " | " + detail)()
 	r.lastCode = code
 	r.closed.Store(true)
 }
@@ -926,6 +927,23 @@ func TestErrorCodes(t *testing.T) {
 			t.Errorf("%v -> %q, want %q", c.err, got, c.want)
 		}
 	}
+	for _, c := range cases {
+		var se *signal.ServerError
+		var inner *coreError
+		if errors.As(c.err, &inner) || (errors.As(c.err, &se) && se.Code == signal.ErrCodeVersionMismatch) {
+			continue // an appcore error keeps its own text; version mismatch has its own sentence (below)
+		}
+		ce := mapError(c.err, false)
+		if ce.Error() != message(c.want) {
+			t.Errorf("%v -> message %q, want the %s sentence", c.err, ce.Error(), c.want)
+		}
+		if ErrorDetail(ce) != c.err.Error() {
+			t.Errorf("%v -> detail %q", c.err, ErrorDetail(ce))
+		}
+	}
+	if got := mapError(&signal.ServerError{Code: signal.ErrCodeVersionMismatch}, false).Error(); got != msgVersionMismatch {
+		t.Errorf("version mismatch message = %q", got)
+	}
 	if got := ErrorCode(mapError(context.Canceled, true)); got != CodeCancelled {
 		t.Errorf("local cancel -> %q", got)
 	}
@@ -985,7 +1003,7 @@ func TestMessagesNeverContainSeed(t *testing.T) {
 	}
 	if _, err := fetchPreviewEventually(s, wrong); err == nil {
 		t.Error("preview with a wrong seed succeeded")
-	} else if strings.Contains(err.Error(), other) {
+	} else if strings.Contains(err.Error(), other) || strings.Contains(ErrorDetail(err), other) {
 		t.Errorf("seed in preview error: %v", err)
 	} else if ErrorCode(err) != CodePreviewInvalid {
 		t.Errorf("wrong seed preview code = %q", ErrorCode(err))
@@ -997,14 +1015,14 @@ func TestMessagesNeverContainSeed(t *testing.T) {
 	wrec.mu.Lock()
 	all = strings.Join(wrec.events, "\n")
 	wrec.mu.Unlock()
-	if werr == nil || strings.Contains(werr.Error(), other) || strings.Contains(all, other) {
+	if werr == nil || strings.Contains(werr.Error(), other) || strings.Contains(ErrorDetail(werr), other) || strings.Contains(all, other) {
 		t.Errorf("wrong-seed receive: %v / %s", werr, all)
 	}
 	sender.Cancel()
 	waitTransfer(t, sender)
 
 	// Parse errors must not echo the input.
-	if _, err := ParseLink("abcdefgh-"+strings.Repeat("!", 12), s.url); err == nil || strings.Contains(err.Error(), strings.Repeat("!", 12)) {
+	if _, err := ParseLink("abcdefgh-"+strings.Repeat("!", 12), s.url); err == nil || strings.Contains(err.Error(), strings.Repeat("!", 12)) || strings.Contains(ErrorDetail(err), strings.Repeat("!", 12)) {
 		t.Errorf("ParseLink error: %v", err)
 	}
 }
@@ -1269,7 +1287,7 @@ func TestNetworkErrorsNeverContainSeed(t *testing.T) {
 	}
 	o := NewOptions()
 	o.ServerURL = url
-	if _, err := FetchPreview(o, l); err == nil || strings.Contains(err.Error(), seed) {
+	if _, err := FetchPreview(o, l); err == nil || strings.Contains(err.Error(), seed) || strings.Contains(ErrorDetail(err), seed) {
 		t.Errorf("preview error: %v", err)
 	}
 	rec := newRecorder(t)
@@ -1423,4 +1441,22 @@ func TestWrongCodeFailsFast(t *testing.T) {
 		t.Fatalf("err = %v (%q) after %v", err, ErrorCode(err), time.Since(start))
 	}
 	sender.Cancel()
+}
+
+func TestEveryCodeHasAMessage(t *testing.T) {
+	for _, code := range []string{CodeInvalidLink, CodeInvalidRequest, CodeSenderOffline, CodePreviewUnavailable,
+		CodePreviewInvalid, CodeLinkExpired, CodeLinkClosed, CodeDeclined, CodePeerDeclined, CodePeerLeft,
+		CodeWrongCode, CodeTransferDetailsChange, CodeRelayDenied, CodeTooLarge, CodeCancelled, CodeNetwork,
+		CodeProtocol, CodeInternal} {
+		m, ok := messages[code]
+		if !ok || m == "" || !strings.HasSuffix(m, ".") {
+			t.Errorf("code %q: message %q", code, m)
+		}
+	}
+	if message("unknown_code") != messages[CodeInternal] {
+		t.Error("unknown code does not fall back to the internal message")
+	}
+	if ErrorDetail(errors.New("plain")) != "" {
+		t.Error("ErrorDetail of a foreign error is not empty")
+	}
 }

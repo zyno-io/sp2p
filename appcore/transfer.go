@@ -63,7 +63,9 @@ type Listener interface {
 	// Options.ClientVersion (never called when ClientVersion is empty).
 	OnUpdateAvailable(latestVersion string)
 	OnComplete(totalBytes, durationMs int64, savedPath string)
-	OnError(code, message string)
+	// OnError ends the transfer. message is a user-facing sentence that may
+	// be shown as is; detail is the technical cause for logs (see ErrorDetail).
+	OnError(code, message, detail string)
 }
 
 const progressInterval = 100 * time.Millisecond
@@ -175,7 +177,7 @@ func (t *Transfer) finish(err error, savedPath string) {
 	if err != nil {
 		ce := mapError(err, cancelled)
 		t.err = ce
-		t.q.pushFinal(func(l Listener) { l.OnError(ce.code, ce.msg) })
+		t.q.pushFinal(func(l Listener) { l.OnError(ce.code, ce.msg, ce.detail) })
 	} else {
 		t.q.pushFinal(func(l Listener) { l.OnComplete(totalBytes, durationMs, savedPath) })
 	}
@@ -382,7 +384,7 @@ func (h *handler) askUser(ctx context.Context, meta *transfer.Metadata) error {
 	select {
 	case allow := <-ch:
 		if !allow {
-			return newError(CodeDeclined, "you declined the transfer")
+			return newError(CodeDeclined, "")
 		}
 		return nil
 	case <-ctx.Done():

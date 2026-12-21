@@ -168,10 +168,10 @@ func newGate(h *handler, toFile bool, maxBytes int64, approved *Preview) func(co
 		// match (or wait for approval) with them.
 		// Fails closed: an unreported version is refused too.
 		if h.version.Load() != 3 {
-			return newError(CodeProtocol, "the sender uses an older sp2p version that cannot be trusted with this transfer; ask them to update")
+			return newUserError(CodeProtocol, msgOldSender, "sender protocol version is not 3")
 		}
 		if toFile && meta.IsFolder {
-			return newError(CodeInvalidRequest, "this transfer is a folder; it cannot be received into a single file")
+			return newUserError(CodeInvalidRequest, msgFolderToFile, "folder received into a single descriptor")
 		}
 		if meta.StreamMode {
 			// The size is unknown and never enforced by the sender, so the

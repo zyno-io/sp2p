@@ -213,7 +213,7 @@ func TestReopenAfterAcceptedReceiveEnded(t *testing.T) {
 	h := newHarness(t)
 	l := h.openReady(testCode)
 	tid, fh := h.accept(l)
-	fh.ls.OnError("peer_left", "left")
+	fh.ls.OnError("peer_left", "left", "")
 	h.waitTransfer(tid, StatusFailed)
 	res := h.s.OpenLink(testCode, SrcInput)
 	if res.LinkID == "" || res.LinkID == l.ID {

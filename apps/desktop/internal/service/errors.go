@@ -4,48 +4,38 @@ package service
 
 import "github.com/zyno-io/sp2p/appcore"
 
-// errorCopy is the user-facing text for each error code. The core's own
-// message is carried separately (ErrorDetail) and only shown as a secondary
-// line, set with textContent.
+// errorCopy is the user-facing text for the service's own codes. Core codes
+// use appcore's sentence (appcore.Message); the core's technical detail is
+// carried separately (ErrorDetail) and only shown as a secondary line, set
+// with textContent.
 var errorCopy = map[string]string{
-	appcore.CodeInvalidLink:           "That isn't a valid sp2p link or code.",
-	appcore.CodePreviewInvalid:        "The code doesn't match. Check the link.",
-	appcore.CodeWrongCode:             "The code doesn't match. Check the link.",
-	appcore.CodeSenderOffline:         "The sender isn't connected. Ask them to open sp2p.",
-	appcore.CodePreviewUnavailable:    "No preview available. You can still accept.",
-	appcore.CodeLinkExpired:           "This link has expired or was closed.",
-	appcore.CodeLinkClosed:            "This link has expired or was closed.",
-	appcore.CodeDeclined:              "You declined the transfer.",
-	appcore.CodePeerDeclined:          "The other side declined.",
-	appcore.CodePeerLeft:              "The other side disconnected.",
-	appcore.CodeTransferDetailsChange: "The incoming transfer doesn't match the preview, so it was stopped.",
-	appcore.CodeRelayDenied:           "No direct connection was possible and the relay wasn't allowed.",
-	appcore.CodeTooLarge:              "Not enough free space (or over the size limit).",
-	appcore.CodeCancelled:             "Cancelled.",
-	appcore.CodeNetwork:               "Network problem. Check your connection.",
-	appcore.CodeInternal:              "Something went wrong.",
-	CodeStalePreview:                  "The details changed. Review them and try again.",
-	CodeInvalidState:                  "That can't be done right now.",
-	CodeInvalidDestination:            "That folder can't be used.",
-	CodeNotFound:                      "That item is gone.",
-	CodeTooMany:                       "Too many open links. Dismiss some first.",
-	appcore.CodeInvalidRequest:        "Something went wrong.",
+	CodeStalePreview:       "The details changed. Review them and try again.",
+	CodeInvalidState:       "That can't be done right now.",
+	CodeInvalidDestination: "That folder can't be used.",
+	CodeNotFound:           "That item is gone.",
+	CodeTooMany:            "Too many open links. Dismiss some first.",
 }
 
-// copyFor returns the message for an error code. The protocol code shows the
-// core's message (it says what the user can do, such as asking the sender to
-// update); an unknown code falls back to the generic message.
-func copyFor(code, coreMessage string) string {
-	if code == appcore.CodeProtocol {
-		if coreMessage != "" {
-			return coreMessage
-		}
-		return "The other side uses an incompatible version of sp2p."
-	}
+// copyFor returns the message for an error code: the service's own copy, or
+// appcore's sentence (generic for an unknown code).
+func copyFor(code string) string {
 	if s, ok := errorCopy[code]; ok {
 		return s
 	}
-	return errorCopy[appcore.CodeInternal]
+	return appcore.Message(code)
+}
+
+// errorTexts returns the message and detail for an error. appcore errors
+// carry a user-facing message and a separate technical detail; anything else
+// gets the code's copy, with its text as the detail.
+func errorTexts(err error, code string) (msg, detail string) {
+	if err == nil {
+		return copyFor(code), ""
+	}
+	if appcore.ErrorCode(err) != "" {
+		return err.Error(), appcore.ErrorDetail(err)
+	}
+	return copyFor(code), err.Error()
 }
 
 // softPreviewError reports whether a preview failure leaves the transfer
