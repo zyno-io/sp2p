@@ -22,6 +22,7 @@ cmd/sp2p/           CLI client (send/receive)
 cmd/sp2p-server/    Signaling server
 appcore/            gomobile-safe Go facade for the native apps (first-party only, no API stability)
 apps/desktop/       Wails v3 desktop app: own go.mod, imports only appcore, CGO on macOS only (Windows build is CGO-free)
+apps/android/       Android app (Kotlin + Compose, Gradle): `:core` wraps the gomobile AAR, `:app` is the UI; `scripts/build-core.sh` builds the AAR first
 scripts/apps/       gomobile build scripts (xcframework, AAR), check-modules.sh
 internal/
   archive/          TAR archiving for multi-file sends
