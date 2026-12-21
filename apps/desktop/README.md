@@ -96,24 +96,32 @@ edited and, if Latest is a `desktop-v*` tag, makes the newest published `v*` CLI
 release Latest again (seconds to a minute of exposure). It is a backstop, not the
 publish path; you can also run it by hand from the Actions tab.
 
-Optional repository secrets (signing steps are skipped when absent):
+Signing reuses the CLI release's setup (`.github/workflows/release.yml`): the
+`macos` and `windows` jobs of `apps-desktop.yml` run in the GitHub `release`
+environment on release builds only (PR and push runs use no environment), and
+read these environment secrets:
 
 | Secret | Purpose |
 |---|---|
 | `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD` | Developer ID Application certificate (base64 .p12) and its password |
-| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Name (TEAMID)` |
-| `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | App Store Connect API key (base64 .p8) for `notarytool` |
-| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | Service principal for Azure Trusted Signing |
-| `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_ACCOUNT`, `AZURE_TRUSTED_SIGNING_PROFILE` | Trusted Signing account details |
+| `APP_STORE_CONNECT_API_KEY` | Base64 JSON `{issuer_id, key_id, private_key}` for notarization |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | Azure Artifact Signing service principal (account `Signal24`, profile `zc-distribution`) |
 
-The signing steps are untested placeholders; try them on a `desktop-v0.0.0-rc.1` tag.
+macOS: `rcodesign` (same pinned version as the CLI) signs the app with the
+hardened runtime, notarizes and staples it, then the DMG is built, signed,
+notarized and stapled (`scripts/sign-notarize-macos.sh`). Windows: the
+`Azure/artifact-signing-action` signs `sp2p-desktop.exe` before NSIS packs it
+(`build-windows.ps1 -Stage exe`, then `-Stage installer`), then the installer.
+Each platform skips signing, with a warning, when its secrets are absent, and
+the release notes then say the build is unsigned. The signing steps have not
+yet run in CI; try them on a `desktop-v0.0.0-rc.1` tag.
 
-## Signing (S1 vs Phase 2b)
+## Signing
 
-S1 builds an ad-hoc signed bundle with the hardened runtime and an empty
-entitlements file (non-sandboxed), and an unsigned Windows exe and installer;
-CI asserts exactly that. Developer ID signing, notarization, the DMG, Azure
-signing, MSIX and updates are Phase 2b.
+CI (PR and push) builds an ad-hoc signed bundle with the hardened runtime and an
+empty entitlements file (non-sandboxed), and an unsigned Windows exe and
+installer; CI asserts exactly that. Release builds sign as described above.
+MSIX is not done.
 
 ## appcore friction (S1)
 
