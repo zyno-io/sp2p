@@ -176,6 +176,15 @@ func (l *SenderLink) applyWelcomeLocked(w *Welcome) {
 	}
 }
 
+// ExpiresAt returns when the link expires, on the local clock (derived from
+// the server's clock, so skew does not matter). It is zero when the server
+// sent no expiry (a non-resumable link).
+func (l *SenderLink) ExpiresAt() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.expiresAt
+}
+
 // Welcome returns the most recent Welcome (initial or from the last resume).
 // Use it for ICE servers and TURN availability after WaitForPeer returns.
 func (l *SenderLink) Welcome() *Welcome {

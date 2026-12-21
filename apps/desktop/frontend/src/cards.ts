@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Api, AppInfo, LinkState, TransferState } from "./api";
-import { describe, formatDuration, formatSize, percent } from "./format";
+import { describe, formatDuration, formatExpiry, formatSize, percent } from "./format";
 import { drawQR } from "./qr";
 
 export interface Ctx {
@@ -309,6 +309,8 @@ function renderWaiting(t: TransferState, ctx: Ctx, meta: string): HTMLElement {
   box.addEventListener("click", copy);
   side.appendChild(box);
   side.appendChild(el("p", "status-text", "Waiting for the receiver. Keep SP2P open."));
+  const expires = formatExpiry(t.expiresMs);
+  if (expires) side.appendChild(el("p", "status-text", `The link expires ${expires}.`));
   if (t.rearm) {
     const n = el(
       "p",

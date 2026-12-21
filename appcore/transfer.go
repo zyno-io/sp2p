@@ -31,6 +31,12 @@ import (
 type Listener interface {
 	OnPhase(phase string)
 	OnLink(shareURL, code string) // send: after registration, and again unchanged after a re-arm
+	// OnLinkExpiry reports when a send's link expires, as Unix milliseconds on
+	// this device's clock (measured against the server's clock, so skew does
+	// not matter). It follows OnLink each time OnLink is sent, with the same
+	// value: the deadline is fixed for the life of the link. It is not called
+	// when the server gives no expiry (older servers).
+	OnLinkExpiry(expiresAtMs int64)
 	OnSignaling(state string)
 	OnPeer(clientType string)
 	OnVerifyCode(code string)
@@ -71,17 +77,18 @@ type Transfer struct {
 
 	q *dispatcher
 
-	mu         sync.Mutex
-	finished   bool
-	relayWait  chan bool // non-nil while a relay prompt is pending
-	approveCh  chan bool // non-nil while an approval is pending
-	total      int64
-	rearmed    bool
-	linkURL    string
-	linkCode   string
-	lastProg   time.Time
-	totalBytes int64
-	durationMs int64
+	mu            sync.Mutex
+	finished      bool
+	relayWait     chan bool // non-nil while a relay prompt is pending
+	approveCh     chan bool // non-nil while an approval is pending
+	total         int64
+	rearmed       bool
+	linkURL       string
+	linkCode      string
+	linkExpiresMs int64 // 0 when the server gave no expiry
+	lastProg      time.Time
+	totalBytes    int64
+	durationMs    int64
 }
 
 func newTransfer(l Listener) (*Transfer, context.Context) {
@@ -189,10 +196,13 @@ func (h *handler) OnPhaseChanged(phase flow.Phase) {
 		h.t.mu.Lock()
 		again := h.t.rearmed
 		h.t.rearmed = false
-		url, code := h.t.linkURL, h.t.linkCode
+		url, code, exp := h.t.linkURL, h.t.linkCode, h.t.linkExpiresMs
 		h.t.mu.Unlock()
 		if again && url != "" {
 			h.t.q.push(func(l Listener) { l.OnLink(url, code) })
+			if exp > 0 {
+				h.t.q.push(func(l Listener) { l.OnLinkExpiry(exp) })
+			}
 		}
 	}
 }
@@ -203,6 +213,16 @@ func (h *handler) OnTransferCode(code, baseURL string) {
 	h.t.linkURL, h.t.linkCode = url, code
 	h.t.mu.Unlock()
 	h.t.q.push(func(l Listener) { l.OnLink(url, code) })
+}
+
+// OnLinkExpiry implements flow.LinkExpiryHandler. flow calls it right after
+// OnTransferCode, so it lands after the first OnLink.
+func (h *handler) OnLinkExpiry(expiresAt time.Time) {
+	ms := expiresAt.UnixMilli()
+	h.t.mu.Lock()
+	h.t.linkExpiresMs = ms
+	h.t.mu.Unlock()
+	h.t.q.push(func(l Listener) { l.OnLinkExpiry(ms) })
 }
 
 func (h *handler) OnConnectionStatus(s conn.MethodStatus) {

@@ -838,6 +838,10 @@ func (l *listener) OnLink(shareURL, code string) {
 	})
 }
 
+func (l *listener) OnLinkExpiry(expiresAtMs int64) {
+	l.update(func(t *transferEntry) { t.st.ExpiresMs = expiresAtMs })
+}
+
 func (l *listener) OnSignaling(state string) {
 	l.update(func(t *transferEntry) {
 		if state == "reconnected" {

@@ -39,3 +39,19 @@ export function describe(size: number, isFolder: boolean, fileCount: number): st
   if (isFolder || fileCount > 1) parts.push(plural(fileCount, "file", "files"));
   return parts.join(" · ");
 }
+
+// formatExpiry says when a link expires as a clock time: "today at 3:45 PM",
+// "tomorrow at 9:10 AM" or "Fri at 9:10 AM". Cards re-render only on state
+// changes, so it avoids countdowns that would go stale. It returns "" for an
+// unknown (0) or past deadline.
+export function formatExpiry(expiresMs: number, nowMs: number = Date.now()): string {
+  const left = expiresMs - nowMs;
+  if (expiresMs <= 0 || left <= 0) return "";
+  const at = new Date(expiresMs);
+  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(at) - day(new Date(nowMs))) / 86_400_000);
+  if (days === 0) return `today at ${time}`;
+  if (days === 1) return `tomorrow at ${time}`;
+  return `${at.toLocaleDateString([], { weekday: "short" })} at ${time}`;
+}

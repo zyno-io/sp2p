@@ -90,6 +90,13 @@ An `sp2p://` link maps to https, except a loopback host (`localhost`,
 `127.0.0.1`, `::1`), which maps to http. `Link.AppURL` in `internal/link`
 returns false for a link that scheme mapping cannot represent.
 
+`OnLinkExpiry(expiresAtMs)` follows each `OnLink` on a send with the link's
+deadline in Unix milliseconds on the device clock (measured against the
+server's clock, so skew does not matter). The deadline is fixed for the life of
+the link, re-arms included. It is not sent when the server gives no expiry
+(servers before resumable links). When the link lapses, the send ends with
+`link_expired`.
+
 `OnUpdateAvailable(latestVersion)` fires when the server reports a newer
 version than `Options.ClientVersion` (never with an empty `ClientVersion`).
 

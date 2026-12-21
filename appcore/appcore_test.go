@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,6 +81,7 @@ type recorder struct {
 	relay        chan struct{}
 	progress     atomic.Int32
 	approvalSize atomic.Int64
+	expiresMs    atomic.Int64
 	completed    chan struct{}
 	lastCode     string
 	savedPath    string
@@ -152,6 +154,10 @@ func (r *recorder) OnUpdateAvailable(v string) { defer r.enter("update " + v)() 
 func (r *recorder) OnLink(shareURL, code string) {
 	defer r.enter("link")()
 	r.link <- shareURL
+}
+func (r *recorder) OnLinkExpiry(ms int64) {
+	defer r.enter("expiry")()
+	r.expiresMs.Store(ms)
 }
 func (r *recorder) OnComplete(total, ms int64, saved string) {
 	defer r.enter("complete")()
@@ -346,6 +352,13 @@ func TestPathsRoundTrip(t *testing.T) {
 	names := srec.names()
 	if names[0] != "phase" || srec.count("link") == 0 {
 		t.Errorf("send events start: %v", names)
+	}
+	// The test server issues resumable links, so the expiry follows the link.
+	if i := slices.Index(names, "link"); i < 0 || i+1 >= len(names) || names[i+1] != "expiry" {
+		t.Errorf("expiry does not follow the link: %v", names)
+	}
+	if exp, now := srec.expiresMs.Load(), time.Now().UnixMilli(); exp <= now || exp > now+int64(25*time.Hour/time.Millisecond) {
+		t.Errorf("expiresMs = %d, now %d", exp, now)
 	}
 	if names[len(names)-1] != "complete" || srec.count("complete") != 1 || srec.count("error") != 0 {
 		t.Errorf("send events end: %v", names)
@@ -854,19 +867,23 @@ func TestRearmReemitsLink(t *testing.T) {
 	tr, _ := newTransfer(rec)
 	h := &handler{t: tr}
 	h.OnTransferCode("abcdefgh-seed", "https://x.example/")
+	h.OnLinkExpiry(time.UnixMilli(1_900_000_000_000))
 	h.OnPhaseChanged(flow.PhaseRegistered)
 	h.OnRearm(flow.RearmPeerLeft, 1, 5)
 	h.OnPhaseChanged(flow.PhaseRegistered)
 	h.OnPhaseChanged(flow.PhaseRegistered)
 	tr.finish(nil, "")
 	waitDelivered(t, tr)
-	want := []string{"link", "phase", "rearm", "phase", "link", "phase", "complete"}
+	want := []string{"link", "expiry", "phase", "rearm", "phase", "link", "expiry", "phase", "complete"}
 	got := rec.names()
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
 	if u := <-rec.link; u != "https://x.example/r#abcdefgh-seed" {
 		t.Errorf("link = %q", u)
+	}
+	if got := rec.expiresMs.Load(); got != 1_900_000_000_000 {
+		t.Errorf("expiresMs = %d", got)
 	}
 }
 

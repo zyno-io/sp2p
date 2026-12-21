@@ -124,6 +124,21 @@ type ConnectionSelectedHandler interface {
 	OnConnectionSelected(method string, relayed bool)
 }
 
+// LinkExpiryHandler is optionally implemented by a sender's Handler to learn
+// when the share link expires. OnLinkExpiry is called once, right after
+// OnTransferCode, and only for links that carry an expiry (resumable links).
+// The deadline does not change for the life of the link, re-arms included.
+type LinkExpiryHandler interface {
+	OnLinkExpiry(expiresAt time.Time)
+}
+
+// reportLinkExpiry tells an interested handler when the link expires.
+func reportLinkExpiry(h any, expiresAt time.Time) {
+	if eh, ok := h.(LinkExpiryHandler); ok && !expiresAt.IsZero() {
+		eh.OnLinkExpiry(expiresAt)
+	}
+}
+
 // reportSelected tells an interested handler which route won.
 func reportSelected(h any, res *conn.EstablishResult) {
 	sh, ok := h.(ConnectionSelectedHandler)
