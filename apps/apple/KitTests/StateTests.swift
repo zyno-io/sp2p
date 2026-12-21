@@ -167,4 +167,27 @@ final class MediaGateTests: XCTestCase {
         XCTAssertTrue(SendStaging.loadFailureMessage(nil, index: 1, count: 2).contains("iCloud"))
         XCTAssertFalse(SendStaging.isOutOfSpace(CocoaError(.fileReadNoSuchFile)))
     }
+
+    /// A sender's link survives a dropped socket: the core reports reconnecting,
+    /// then reconnected (and may re-arm after a failed pairing). The share link
+    /// and expiry stay, and the card goes back to waiting.
+    func testLinkSurvivesReconnectAndRearm() {
+        var t = TransferState(kind: .send, status: .preparing)
+        t.apply(.link(shareURL: "https://sp2p.io/r#abc", code: "abc"))
+        t.apply(.linkExpiry(Date(timeIntervalSince1970: 1_000)))
+        XCTAssertEqual(t.status, .waiting)
+        t.apply(.signaling("reconnecting"))
+        XCTAssertEqual(t.signaling, "reconnecting")
+        XCTAssertEqual(t.status, .waiting)
+        t.apply(.signaling("reconnected"))
+        XCTAssertEqual(t.signaling, "")
+        t.apply(.peer("cli"))
+        XCTAssertEqual(t.status, .connecting)
+        t.apply(.rearm(reason: "pairing_failed", attempt: 1, max: 3))
+        XCTAssertEqual(t.status, .waiting)
+        XCTAssertEqual(t.shareURL, "https://sp2p.io/r#abc")
+        XCTAssertEqual(t.expiresAt, Date(timeIntervalSince1970: 1_000))
+        XCTAssertEqual(t.peerType, "")
+        XCTAssertFalse(BackgroundGrace.holds(.transfer(t)))
+    }
 }

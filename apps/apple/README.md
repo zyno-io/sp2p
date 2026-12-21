@@ -57,6 +57,38 @@ Open a link in a booted simulator: `xcrun simctl openurl booted 'sp2p://host/r#c
   adds; permission-denied is only testable by resetting it
   (`xcrun simctl privacy booted revoke photos-add io.zyno.sp2p`).
 
+## Background behavior
+
+iOS suspends the app soon after it leaves the screen, and suspension kills its
+sockets. There is no mid-transfer resume, so a transfer cannot survive it.
+
+- **Sharing (waiting for a receiver):** keep SP2P open. If the app is suspended,
+  the sender's socket drops; the server keeps the link for 10 minutes without
+  its sender (and until the link's own expiry). On return the core's signaling
+  link sees the dead socket (immediately, or within about 90 s if it died
+  silently, via the ping watchdog), resumes the session and the same link works
+  again; the card looks the same, with a brief "Reconnecting" banner
+  (`13-send-reconnecting`). No foreground nudge is needed. After more than 10
+  minutes in the background the link is gone and the send fails with
+  `link_expired`/`link_closed`.
+- **Connecting or transferring:** `BackgroundGrace` holds a
+  `UIApplication` background task while a transfer is connecting, waiting on an
+  approval or relay answer, transferring, or (send) preparing. That is only a
+  short grace period (about 30 s). It ends on every other state and when iOS
+  expires it. If it expires with the transfer still running, a local notification
+  says the transfer is paused and will fail unless SP2P is reopened. If a
+  transfer finishes or fails while the app is in the background (within the
+  grace), a notice says so. Notification permission is requested the first time
+  a transfer goes active, only if undetermined; denied just means no notices.
+- **iOS 26+:** `ContinuedProcessing` submits a `BGContinuedProcessingTask` when a
+  transfer starts in the foreground, so it can keep running with a system
+  progress UI. It needs `BGTaskSchedulerPermittedIdentifiers`
+  (`io.zyno.sp2p.transfer.*`, in project.yml), fails quietly if the system
+  refuses, and falls back to the grace period. Only APIs in the iOS 26 SDK
+  (CI uses Xcode 26.3) may be used there. A send is only started this way if a
+  receiver joins while the app is in front.
+- The screen stays awake (idle timer disabled) while a transfer is active.
+
 ## Fake states (screenshots)
 
 `-SP2PFakeState <name>` renders a state from fixed data with a fixed clock
@@ -65,7 +97,8 @@ Open a link in a booted simulator: `xcrun simctl openurl booted 'sp2p://host/r#c
 `01-home`, `02-send-waiting`, `03-send-verify`, `04-receive-preview`,
 `05-receive-nondefault-host`, `06-relay-prompt`, `07-receive-progress`,
 `08-receive-done`, `09-error-wrong-code`, `10-error-expired`,
-`11-receive-done-photo` (Save to Photos / Save to Files), `12-send-preparing-photos`.
+`11-receive-done-photo` (Save to Photos / Save to Files), `12-send-preparing-photos`,
+`13-send-reconnecting`.
 
 `UITests/ScreenshotTests` launches each in light and dark and attaches
 `<state>-<light|dark>` screenshots. CI (`.github/workflows/apps-ios.yml`)
@@ -77,4 +110,4 @@ uploads them as `screenshots-ios-simulator`.
   retry when a library item fails to load.
 - Owner decisions in `project.yml` comments: `ITSAppUsesNonExemptEncryption`,
   multicast entitlement for mDNS candidates, universal links, signing.
-- Background execution: a transfer stops if the app is suspended.
+- `ContinuedProcessing` (iOS 26 `BGContinuedProcessingTask`) is unverified on a device; the simulator cannot run it.
