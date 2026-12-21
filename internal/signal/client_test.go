@@ -5,6 +5,7 @@ package signal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -377,5 +378,58 @@ func TestEnvelope_JSONMarshal(t *testing.T) {
 	}
 	if errMsg.Code != ErrCodeSessionFull {
 		t.Fatalf("code = %s, want session_full", errMsg.Code)
+	}
+}
+
+// A caller canceling its context while its Send is mid-write must not close
+// the shared signaling connection (websocket.Conn.Write would).
+func TestSend_CancelMidWriteKeepsConnection(t *testing.T) {
+	srv, getConn := wsServer(t)
+	defer srv.Close()
+	client := connectClient(t, srv.URL)
+	defer client.Close()
+	srvConn := getConn() // not read yet, so the client's writes back up
+	defer srvConn.CloseNow()
+	srvConn.SetReadLimit(-1)
+
+	big := strings.Repeat("x", 1<<20)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sent := make(chan error, 1)
+	go func() {
+		for {
+			if err := client.Send(ctx, TypeCandidate, &Candidate{Candidate: big}); err != nil {
+				sent <- err
+				return
+			}
+		}
+	}()
+	// Wait until a write is stuck on full socket buffers, then cancel it.
+	time.Sleep(500 * time.Millisecond)
+	cancel()
+	select {
+	case <-client.Done():
+		t.Fatal("canceling a Send closed the signaling connection")
+	case <-time.After(300 * time.Millisecond):
+	}
+	// Drain on the server: the stuck write completes and the loop stops on
+	// the canceled context, not on a closed connection.
+	go func() {
+		for {
+			if _, _, err := srvConn.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-sent:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Send err = %v, want context canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Send did not return after the server drained")
+	}
+	if err := client.Send(context.Background(), TypePong, nil); err != nil {
+		t.Fatalf("Send after cancel: %v", err)
 	}
 }

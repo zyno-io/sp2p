@@ -189,7 +189,23 @@ func (c *Client) Send(ctx context.Context, msgType string, payload any) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.conn.Write(ctx, websocket.MessageText, data)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// websocket.Conn.Write closes the whole connection if ctx is canceled
+	// mid-write. The client is shared, and callers cancel their contexts
+	// routinely: a losing P2P method (WebRTC trickling ICE candidates)
+	// is canceled the instant another one wins. Closing signaling there
+	// makes the server report peer-left to the other side, which then
+	// drops the P2P connection both sides just selected. So cancellation
+	// only stops a write that has not started; a deadline still bounds it.
+	wctx := context.WithoutCancel(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		wctx, cancel = context.WithDeadline(wctx, deadline)
+		defer cancel()
+	}
+	return c.conn.Write(wctx, websocket.MessageText, data)
 }
 
 // Close closes the WebSocket connection and stops the read loop.
