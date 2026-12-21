@@ -53,6 +53,7 @@ jobs:
         timeout-minutes: 25
         run: apps/apple/scripts/build.sh "0.1.0-ci.${GITHUB_SHA::8}"
       - name: Pick and boot a simulator
+        timeout-minutes: 15
         run: |
           UDID="$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
@@ -63,8 +64,18 @@ jobs:
           ')"
           echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl list devices available | grep "$UDID"
-          xcrun simctl boot "$UDID"
-          xcrun simctl bootstatus "$UDID" -b
+          # bootstatus can hang on a runner: bound each wait (macOS has no
+          # timeout(1)), retry once from a clean device, and otherwise let
+          # xcodebuild boot it.
+          wait_boot() { perl -e 'alarm shift; exec @ARGV' 300 xcrun simctl bootstatus "$UDID" -b; }
+          xcrun simctl boot "$UDID" || true
+          if ! wait_boot; then
+            echo "::warning::simulator boot timed out; erasing and retrying"
+            xcrun simctl shutdown "$UDID" || true
+            xcrun simctl erase "$UDID" || true
+            xcrun simctl boot "$UDID" || true
+            wait_boot || echo "::warning::simulator still not booted; xcodebuild will boot it"
+          fi
       - name: Build the app and tests
         timeout-minutes: 25
         working-directory: apps/apple
