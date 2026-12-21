@@ -48,6 +48,11 @@ func main() {
 	configDir := flag.String("config-dir", envOr("SP2P_CONFIG_DIR", defaultConfigDir()), "directory for persistent data like ACME certs (env: SP2P_CONFIG_DIR)")
 	linkTTL := flag.String("link-ttl", envOr("SP2P_LINK_TTL", "24h"), "how long a resumable share link stays valid, max 168h (env: SP2P_LINK_TTL)")
 	senderGrace := flag.String("sender-grace", envOr("SP2P_SENDER_GRACE", "10m"), "how long to keep a session after its sender socket drops, max 1h; the sender can still re-create the link until -link-ttl (env: SP2P_SENDER_GRACE)")
+	appleAppIDs := flag.String("apple-app-ids", envOr("SP2P_APPLE_APP_IDS", ""), "comma-separated Apple app IDs (TEAMID.bundle) for /.well-known/apple-app-site-association Universal Links (env: SP2P_APPLE_APP_IDS)")
+	appleAppClipIDs := flag.String("apple-appclip-ids", envOr("SP2P_APPLE_APPCLIP_IDS", ""), "comma-separated Apple App Clip IDs for the association file (env: SP2P_APPLE_APPCLIP_IDS)")
+	appleAppStoreID := flag.String("apple-app-store-id", envOr("SP2P_APPLE_APP_STORE_ID", ""), "numeric App Store ID; enables the iOS Smart App Banner and App Store link (env: SP2P_APPLE_APP_STORE_ID)")
+	androidPackage := flag.String("android-package", envOr("SP2P_ANDROID_PACKAGE", ""), "Android package name for /.well-known/assetlinks.json App Links (env: SP2P_ANDROID_PACKAGE)")
+	androidCertSHA256 := flag.String("android-cert-sha256", envOr("SP2P_ANDROID_CERT_SHA256", ""), "comma-separated SHA-256 signing certificate fingerprints, 32 colon-separated uppercase hex bytes (env: SP2P_ANDROID_CERT_SHA256)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "Usage: sp2p-server [flags]\n\nResume tokens are signed with <config-dir>/resume.key (created on first start).\nSP2P_RESUME_KEY (base64, 32 bytes) overrides the key file; SP2P_RESUME_KEY_PREV\nstill accepts tokens signed by a previous key.\n\nFlags:\n")
 		flag.PrintDefaults()
@@ -174,6 +179,13 @@ func main() {
 		ConfigDir:        *configDir,
 		LinkTTL:          linkTTLDur,
 		SenderGrace:      senderGraceDur,
+		AppLinks: server.AppLinksConfig{
+			AppleAppIDs:       splitList(*appleAppIDs),
+			AppleAppClipIDs:   splitList(*appleAppClipIDs),
+			AppleAppStoreID:   *appleAppStoreID,
+			AndroidPackage:    *androidPackage,
+			AndroidCertSHA256: splitList(*androidCertSHA256),
+		},
 	})
 	if err != nil {
 		slog.Error("server init failed", "err", err)
@@ -204,6 +216,13 @@ func defaultConfigDir() string {
 		return ""
 	}
 	return filepath.Join(home, ".config", "sp2p")
+}
+
+func splitList(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }
 
 func envOr(key, fallback string) string {

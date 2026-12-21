@@ -1293,3 +1293,29 @@ footer a:hover { color: var(--ink); text-decoration: underline; }
   :root:not([data-theme="light"]) .wm-two { color: #7c74ff; }
   :root:not([data-theme="light"]) .drop-zone { box-shadow: 0 24px 60px -30px rgba(0, 0, 0, 0.7); }
 }
+
+/* ─── Open in app (receive page, secondary) ──────────────── */
+
+.app-open { margin: -0.9rem 0 1.5rem; text-align: center; }
+.app-open-row { display: flex; flex-wrap: wrap; gap: 0.5rem 0.9rem; justify-content: center; align-items: center; }
+.app-open-link {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-color: var(--line-soft);
+  text-underline-offset: 0.25em;
+}
+.app-open-link:hover { text-decoration-color: var(--cobalt); }
+.store-badge {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.store-badge:hover { border-color: var(--cobalt); color: var(--ink); }
+.app-get { margin: 0 0 0.7rem; font-size: 0.9rem; color: var(--ink-2); }
+.app-open-promoted .store-badge { border-color: var(--cobalt); color: var(--ink); }

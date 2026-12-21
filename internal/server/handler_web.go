@@ -18,6 +18,7 @@ type WebHandler struct {
 	version    string
 	buildTime  string
 	baseURL    string
+	appLinks   AppLinksConfig
 }
 
 // NewWebHandler creates a web handler serving from an embed.FS.
@@ -45,6 +46,11 @@ func NewWebHandler(webFS *embed.FS, version, buildTime, baseURL string) *WebHand
 	return h
 }
 
+// SetAppLinks supplies the optional app-store configuration injected into the
+// HTML (Smart App Banner and store links on the receive page). The config is
+// expected to be validated already.
+func (h *WebHandler) SetAppLinks(cfg AppLinksConfig) { h.appLinks = cfg }
+
 // injectHTMLPlaceholders replaces version/build-time placeholders and the
 // server URL (used by absolute Open Graph URLs) in HTML. With no base URL
 // configured the URLs stay root-relative.
@@ -53,6 +59,15 @@ func (h *WebHandler) injectHTMLPlaceholders(data []byte) []byte {
 	s = strings.ReplaceAll(s, "<!--SP2P_VERSION-->", html.EscapeString(h.version))
 	s = strings.ReplaceAll(s, "<!--SP2P_BUILD_TIME-->", html.EscapeString(h.buildTime))
 	s = strings.ReplaceAll(s, "{{SP2P_SERVER_URL}}", html.EscapeString(h.baseURL))
+	// The Smart App Banner deliberately has no app-argument: that would put the
+	// transfer code in the URL.
+	banner := ""
+	if h.appLinks.AppleAppStoreID != "" {
+		banner = `<meta name="apple-itunes-app" content="app-id=` + html.EscapeString(h.appLinks.AppleAppStoreID) + `">`
+	}
+	s = strings.ReplaceAll(s, "<!--SP2P_APPLE_BANNER-->", banner)
+	s = strings.ReplaceAll(s, "{{SP2P_APPLE_APP_STORE_ID}}", html.EscapeString(h.appLinks.AppleAppStoreID))
+	s = strings.ReplaceAll(s, "{{SP2P_ANDROID_PACKAGE}}", html.EscapeString(h.appLinks.AndroidPackage))
 	return []byte(s)
 }
 

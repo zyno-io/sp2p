@@ -3,6 +3,7 @@
 // SP2P Web UI — entry point.
 // Detects whether this is the send or receive page and initializes accordingly.
 
+import { detectAppPlatform, buildAppLink, appStoreURL, playStoreURL, type AppPlatform } from "./app-link";
 import { SignalClient, PROTOCOL_VERSION, Envelope } from "./signal";
 import { establishWebRTC, ICEServerConfig, splitIceServers } from "./webrtc";
 import {
@@ -1029,6 +1030,39 @@ async function fetchFileInfo(
   return null;
 }
 
+// Shows the secondary "Open in app" link and store badges. The link is built
+// from the in-memory code (the URL fragment has already been cleared).
+function setupAppOpen(card: Element, code: string, tooLarge: boolean): void {
+  const platform: AppPlatform | null = detectAppPlatform(navigator.userAgent, navigator.maxTouchPoints || 0);
+  if (!platform) return;
+  const cfg = {
+    appleAppStoreId: document.body.dataset.appleAppStoreId ?? "",
+    androidPackage: document.body.dataset.androidPackage ?? "",
+  };
+  const wrap = card.querySelector<HTMLElement>(".app-open")!;
+  const open = wrap.querySelector<HTMLAnchorElement>(".app-open-link")!;
+  open.href = buildAppLink(platform, location.host, code, cfg);
+
+  const badge = (cls: string, href: string) => {
+    const a = wrap.querySelector<HTMLAnchorElement>(cls)!;
+    a.href = href;
+    a.classList.remove("hidden");
+  };
+  let haveStoreLink = true;
+  if (platform === "ios" && cfg.appleAppStoreId) badge(".store-badge-apple", appStoreURL(cfg.appleAppStoreId));
+  else if (platform === "android" && cfg.androidPackage) badge(".store-badge-play", playStoreURL(cfg.androidPackage));
+  else if (platform === "desktop") {
+    const isMac = /Macintosh/.test(navigator.userAgent);
+    badge(".store-badge-desktop", isMac ? "/dl/sp2p-desktop_darwin_universal.dmg" : "/dl/sp2p-desktop_windows_amd64.exe");
+  } else haveStoreLink = false;
+
+  if (tooLarge && haveStoreLink) {
+    wrap.querySelector(".app-get")!.classList.remove("hidden");
+    wrap.classList.add("app-open-promoted");
+  }
+  show(wrap);
+}
+
 async function initReceive(): Promise<void> {
   const confirmContainer = $(".confirm-transfer");
   const stepsContainer = $(".steps");
@@ -1091,6 +1125,10 @@ async function initReceive(): Promise<void> {
     psEl.textContent = `& ([scriptblock]::Create((irm ${origin}/ps/r))) '${code}'`;
     cliEl.textContent = `sp2p receive -server ${origin} ${code}`;
 
+    const canStreamToDisk = "showSaveFilePicker" in window;
+    const tooLargeForBrowser = !!fileInfo && fileInfo.size > 256 * 1024 * 1024 && !canStreamToDisk;
+    setupAppOpen(confirmContainer, code, tooLargeForBrowser);
+
     // Invoke the picker in the click handler itself, before transient activation
     // expires during ICE/key exchange. Even a missing preview needs a gesture.
     let saveHandle: any = null;
@@ -1101,7 +1139,6 @@ async function initReceive(): Promise<void> {
     hide(stepsContainer);
     show(confirmContainer);
     const downloadButton = confirmContainer.querySelector<HTMLButtonElement>(".confirm-btn")!;
-    const canStreamToDisk = "showSaveFilePicker" in window;
     downloadButton.textContent = canStreamToDisk
       ? "Choose file and save to disk"
       : "Download in browser (up to 256 MiB)";
