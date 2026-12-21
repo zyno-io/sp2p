@@ -40,6 +40,13 @@ class TransferService : Service() {
         return START_NOT_STICKY
     }
 
+    /** The dataSync time limit (API 35+): the OS stops us shortly, so end the transfer with an error and stop. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        TransferBridge.onTimeout?.invoke()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onDestroy() {
         scope.cancel()
         KeepAlive.stopped(this)

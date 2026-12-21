@@ -47,3 +47,22 @@ as the real app.
 and tablet to `app/build/screenshots/<device>/<theme>/<state>.png`. There are
 no committed baselines yet, so CI records. On a debug build you can also show
 a state on a device: `adb shell am start -n io.zyno.sp2p/io.zyno.sp2p.app.MainActivity --es fake 04-receive-preview`.
+
+## Background transfers
+
+A single process-scoped `TransferHost` owns the live transfer, its events, the
+MediaStore session and the keep-alive decision. The ViewModel only observes it,
+so Back or swiping from Recents does not stop a transfer the job or foreground
+service is holding. A leftover pending Downloads item from a killed process is
+purged when the host starts.
+
+Limitations and release notes:
+
+- Nothing is held while a sender waits for a receiver (the plan relies on link
+  resume). On API 31+ the job or foreground service can't be started from the
+  background, so if a receiver connects while the sender's app is backgrounded,
+  the transfer runs unprotected.
+- API 35+ limits a `dataSync` foreground service in time; `onTimeout` stops it
+  and ends the transfer with an error.
+- Play Console: the app needs the foreground-service declaration for the
+  `dataSync` type (Policy > App content) before a release can ship.

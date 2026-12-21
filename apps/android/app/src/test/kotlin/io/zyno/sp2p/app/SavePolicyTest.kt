@@ -50,5 +50,15 @@ class SavePolicyTest {
         val p = PendingPolicy()
         assertEquals(PendingAction.Publish, p.settle(Status.Done))
         assertEquals(PendingAction.Discard, p.publishFailed())
+        assertEquals(PendingAction.None, p.publishFailed())
+        assertEquals(PendingAction.None, p.abandon())
+    }
+
+    @Test
+    fun publishFailedWithoutAPublishDoesNothing() {
+        val p = PendingPolicy()
+        assertEquals(PendingAction.None, p.publishFailed())
+        assertEquals(PendingAction.Discard, p.settle(Status.Failed))
+        assertEquals(PendingAction.None, p.publishFailed())
     }
 }

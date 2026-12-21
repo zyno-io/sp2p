@@ -11,23 +11,51 @@ import kotlin.test.assertNull
 
 class TreeCopyPathsTest {
     @Test
-    fun parentEscapesAndAbsolutePathsAreRejected() {
-        assertNull(TreeCopyPaths.segmentsOf("../etc/passwd"))
-        assertNull(TreeCopyPaths.segmentsOf("a/../../b"))
-        assertNull(TreeCopyPaths.segmentsOf("a\\..\\b"))
-        assertNull(TreeCopyPaths.segmentsOf("/etc/passwd"))
-        assertNull(TreeCopyPaths.segmentsOf("a/./b"))
-        assertNull(TreeCopyPaths.segmentsOf(""))
+    fun namesAreSanitized() {
+        assertEquals("a_b", TreeCopyPaths.sanitizeName("a?b"))
+        assertEquals("b_c", TreeCopyPaths.sanitizeName("b:c"))
+        assertEquals("tab_", TreeCopyPaths.sanitizeName("tab\t"))
+        assertEquals("up_x", TreeCopyPaths.sanitizeName("up/x"))
+        // Dot names and empty names can't escape or name anything.
+        assertNull(TreeCopyPaths.sanitizeName(".."))
+        assertNull(TreeCopyPaths.sanitizeName("."))
+        assertNull(TreeCopyPaths.sanitizeName("  "))
+        assertEquals(200, TreeCopyPaths.sanitizeName("x".repeat(500))!!.length)
     }
 
     @Test
-    fun namesAreSanitized() {
-        assertEquals(listOf("a", "b_c", "d.txt"), TreeCopyPaths.segmentsOf("a//b:c/d.txt"))
-        assertEquals("a_b", TreeCopyPaths.sanitizeName("a?b"))
-        assertEquals("tab_", TreeCopyPaths.sanitizeName("tab\t"))
-        assertNull(TreeCopyPaths.sanitizeName(".."))
-        assertNull(TreeCopyPaths.sanitizeName("  "))
-        assertEquals(200, TreeCopyPaths.sanitizeName("x".repeat(500))!!.length)
+    fun truncationNeverSplitsASurrogatePair() {
+        val name = TreeCopyPaths.sanitizeName("\uD83D\uDE00".repeat(150))!!
+        assertEquals(true, name.length <= 200)
+        assertEquals(false, Character.isHighSurrogate(name.last()))
+        assertEquals(0, name.length % 2)
+    }
+
+    @Test
+    fun collidingSanitizedNamesGetUniqueSuffixes() {
+        val dir = Files.createTempDirectory("sp2p-dup").toFile()
+        try {
+            val root = File(dir, "r").also { it.mkdirs() }
+            File(root, "a:b").writeText("1")
+            File(root, "a_b").writeText("2")
+            File(root, "x").writeText("3")
+            File(root, "x.").writeText("4")
+            val names = TreeCopyPaths.plan(root).drop(1).map { it.segments.last() }
+            assertEquals(4, names.size)
+            assertEquals(4, names.map { it.lowercase() }.toSet().size)
+            assertEquals(true, names.containsAll(listOf("a_b", "x")))
+            assertEquals(true, names.any { it == "a_b (2)" } && names.any { it == "x (2)" })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun uniqueIsCaseInsensitive() {
+        val used = HashSet<String>()
+        assertEquals("Y", TreeCopyPaths.unique("Y", used))
+        assertEquals("y (2)", TreeCopyPaths.unique("y", used))
+        assertEquals("y (3)", TreeCopyPaths.unique("y", used))
     }
 
     @Test

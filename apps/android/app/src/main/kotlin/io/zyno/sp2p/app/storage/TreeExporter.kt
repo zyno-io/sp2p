@@ -22,20 +22,20 @@ class TreeExporter(private val resolver: ContentResolver) {
         val entries = TreeCopyPaths.plan(source)
         val total = entries.sumOf { it.size }
         val rootDoc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        // Segment prefix -> document URI of the directory created for it.
-        val dirs = HashMap<List<String>, Uri>()
+        // Source directory path -> document URI of the directory created for it.
+        val dirs = HashMap<String, Uri>()
         var done = 0L
         var lastReport = 0L
         val buf = ByteArray(64 * 1024)
         var rootName = ""
         for (e in entries) {
             coroutineContext.ensureActive()
-            val parent = if (e.segments.size == 1) rootDoc else dirs[e.segments.dropLast(1)]
+            val parent = if (e.segments.size == 1) rootDoc else dirs[e.source.parentFile?.path]
                 ?: throw IOException("Missing folder for ${e.segments.joinToString("/")}")
             val name = e.segments.last()
             if (e.isDir) {
                 val doc = create(parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
-                dirs[e.segments] = doc.first
+                dirs[e.source.path] = doc.first
                 if (e.segments.size == 1) rootName = doc.second
                 continue
             }

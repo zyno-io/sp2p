@@ -14,15 +14,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.takeWhile
 
 /**
- * Process-wide link between the ViewModel (which owns the transfer) and the
+ * Process-wide link between the TransferHost (which owns the transfer) and the
  * job or foreground service that keeps the process alive for it.
  */
 object TransferBridge {
     val transfer = MutableStateFlow<TransferUi?>(null)
 
-    /** Cancels the live transfer; set by the ViewModel, called on the main thread. */
+    /** Cancels the live transfer; set by the TransferHost, called on the main thread. */
     @Volatile
     var canceller: (() -> Unit)? = null
+
+    /** Android's foreground-service time limit was hit (API 35+); set by the host, called on the main thread. */
+    @Volatile
+    var onTimeout: (() -> Unit)? = null
 
     val hold: Boolean get() = transfer.value?.holdKeepAlive == true
 }

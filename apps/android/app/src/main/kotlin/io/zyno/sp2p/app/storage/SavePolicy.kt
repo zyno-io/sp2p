@@ -26,6 +26,8 @@ enum class PendingAction { None, Publish, Discard }
  */
 class PendingPolicy {
     private var settled = false
+    private var publishing = false
+    private var discarded = false
 
     fun settle(status: Status): PendingAction {
         val action = when (status) {
@@ -33,17 +35,23 @@ class PendingPolicy {
             Status.Failed, Status.Cancelled -> PendingAction.Discard
             else -> return PendingAction.None
         }
-        return take(action)
-    }
-
-    fun abandon(): PendingAction = take(PendingAction.Discard)
-
-    /** The publish itself failed: discard instead, once. */
-    fun publishFailed(): PendingAction = PendingAction.Discard
-
-    private fun take(action: PendingAction): PendingAction {
         if (settled) return PendingAction.None
         settled = true
+        if (action == PendingAction.Publish) publishing = true else discarded = true
         return action
+    }
+
+    fun abandon(): PendingAction {
+        if (settled) return PendingAction.None
+        settled = true
+        discarded = true
+        return PendingAction.Discard
+    }
+
+    /** The publish itself failed: discard instead, once. */
+    fun publishFailed(): PendingAction {
+        if (!publishing || discarded) return PendingAction.None
+        discarded = true
+        return PendingAction.Discard
     }
 }

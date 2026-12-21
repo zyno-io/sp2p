@@ -3,8 +3,11 @@
 package io.zyno.sp2p.app.storage
 
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
@@ -28,9 +31,12 @@ class DownloadsStore(private val resolver: ContentResolver) {
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: throw IOException("MediaStore insert returned null")
+        var uri: Uri? = null
         try {
+            // insert() can throw more than IOException: IllegalStateException ("Failed to build unique
+            // file"), IllegalArgumentException (volume not found), SecurityException.
+            uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("MediaStore insert returned null")
             val pfd = resolver.openFileDescriptor(uri, "w") ?: throw IOException("openFileDescriptor returned null")
             // MediaStore may rename on a name clash ("name (1).pdf"); show the real one.
             val actual = resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use {
@@ -38,9 +44,31 @@ class DownloadsStore(private val resolver: ContentResolver) {
             } ?: display
             return PendingDownload(uri, actual, mime, pfd.detachFd())
         } catch (e: Exception) {
-            discard(uri)
-            throw e
+            uri?.let(::discard)
+            throw if (e is IOException) e else IOException(e.message ?: e.javaClass.simpleName, e)
         }
+    }
+
+    /**
+     * Deletes this app's leftover pending items (a process death mid-receive
+     * leaves them). Only call before any receive of this process starts.
+     */
+    @Suppress("DEPRECATION")
+    fun purgePending() {
+        val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val cursor = if (Build.VERSION.SDK_INT >= 30) {
+            val args = Bundle().apply {
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
+            }
+            resolver.query(base, arrayOf(MediaStore.Downloads._ID), args, null)
+        } else {
+            resolver.query(
+                MediaStore.setIncludePending(base), arrayOf(MediaStore.Downloads._ID),
+                "${MediaStore.Downloads.IS_PENDING}=1", null, null,
+            )
+        }
+        val ids = cursor?.use { c -> generateSequence { if (c.moveToNext()) c.getLong(0) else null }.toList() }.orEmpty()
+        ids.forEach { discard(ContentUris.withAppendedId(base, it)) }
     }
 
     /** Clears IS_PENDING so the file becomes visible. */

@@ -31,7 +31,11 @@ data class LinkUi(
 
 enum class Kind { Send, Receive }
 
-enum class Status { Preparing, Waiting, Connecting, Approval, Relay, Transferring, Done, Failed, Cancelled }
+enum class Status {
+    Preparing, Waiting, Connecting, Approval, Relay, Transferring, Done, Failed, Cancelled;
+
+    val terminal: Boolean get() = this == Done || this == Failed || this == Cancelled
+}
 
 data class ApprovalUi(val name: String, val size: Long, val isFolder: Boolean, val fileCount: Long)
 
@@ -75,6 +79,11 @@ data class TransferUi(
      * connecting, waiting on the user's approval or relay choice, or moving
      * data. Never while preparing or just waiting for a receiver, and never
      * after a terminal state.
+     *
+     * Known limitation: nothing is held while a sender waits for a receiver
+     * (the plan relies on link resume). On API 31+ the job or foreground
+     * service can't be started from the background, so when a receiver joins
+     * (Connecting) while the app is backgrounded, the transfer runs unprotected.
      */
     val holdKeepAlive: Boolean
         get() = status == Status.Connecting || status == Status.Approval ||
