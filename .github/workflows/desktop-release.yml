@@ -38,9 +38,12 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Tag $TAG -> version $VERSION"
 
-  # The reusable build: tests, universal macOS app (signed if the Apple secrets
-  # exist) as a DMG, and the Windows installer (signed if the Azure secrets
-  # exist). Sets -X main.version=$VERSION, which the update banner compares.
+  # The reusable build: tests, universal macOS app as a signed and notarized
+  # DMG, and the Windows installer, signed. The macos and windows jobs in
+  # apps-desktop.yml run in the `release` environment (shared with release.yml)
+  # and sign when its secrets exist: APPLE_CERTIFICATE_P12,
+  # APPLE_CERTIFICATE_PASSWORD, APP_STORE_CONNECT_API_KEY, AZURE_TENANT_ID,
+  # AZURE_CLIENT_ID, AZURE_CLIENT_SECRET. Sets -X main.version=$VERSION, which the update banner compares.
   build:
     needs: parse
     permissions:
@@ -49,7 +52,8 @@ jobs:
     with:
       version: ${{ needs.parse.outputs.version }}
       release: true
-    secrets: inherit
+    # No `secrets: inherit`: the signing secrets are `release` environment
+    # secrets, read by the jobs that declare that environment.
 
   release:
     needs: [parse, build]
@@ -63,9 +67,9 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.parse.outputs.version }}
-      # Booleans only (never the secret values), for the release notes.
-      MAC_SIGNED: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
-      WIN_SIGNED: ${{ secrets.AZURE_TENANT_ID != '' }}
+      # Whether the build signed (from the build jobs; this job has no secrets).
+      MAC_SIGNED: ${{ needs.build.outputs.mac_signed }}
+      WIN_SIGNED: ${{ needs.build.outputs.win_signed }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
