@@ -51,6 +51,7 @@ class AppViewModel(app: Application, private val host: TransferHost) : AndroidVi
     // ─── Receive ─────────────────────────────────────────────
 
     override fun openLink(text: String) {
+        host.dismiss() // a finished transfer card must not hide (then drop) the new link; a live one stays
         if (host.busy) return
         job?.cancel()
         val l = try {
@@ -120,7 +121,9 @@ class AppViewModel(app: Application, private val host: TransferHost) : AndroidVi
     // ─── Send, shared ────────────────────────────────────────
 
     fun startSend(uris: List<Uri>) {
-        if (uris.isEmpty() || host.busy) return
+        if (uris.isEmpty()) return
+        host.dismiss()
+        if (host.busy) return
         job?.cancel()
         host.startSend(uris)
     }

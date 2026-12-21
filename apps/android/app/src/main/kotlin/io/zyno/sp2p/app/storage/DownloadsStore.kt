@@ -17,12 +17,12 @@ import java.io.IOException
 class PendingDownload(val uri: Uri, val displayName: String, val mime: String, val fd: Int)
 
 /** Creates, publishes and deletes Downloads items through MediaStore (API 29+, no storage permission). */
-class DownloadsStore(private val resolver: ContentResolver) {
+open class DownloadsStore(private val resolver: ContentResolver) {
     /**
      * Inserts a pending item and opens it for writing. The returned [PendingDownload.fd]
      * is detached: the caller (the core) owns and closes it.
      */
-    fun create(name: String): PendingDownload {
+    open fun create(name: String): PendingDownload {
         val display = TreeCopyPaths.sanitizeName(name) ?: "sp2p-download"
         val mime = mimeFor(display)
         val values = ContentValues().apply {
@@ -32,18 +32,23 @@ class DownloadsStore(private val resolver: ContentResolver) {
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         var uri: Uri? = null
+        var pfd: android.os.ParcelFileDescriptor? = null
         try {
             // insert() can throw more than IOException: IllegalStateException ("Failed to build unique
             // file"), IllegalArgumentException (volume not found), SecurityException.
             uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IOException("MediaStore insert returned null")
-            val pfd = resolver.openFileDescriptor(uri, "w") ?: throw IOException("openFileDescriptor returned null")
+            pfd = resolver.openFileDescriptor(uri, "w") ?: throw IOException("openFileDescriptor returned null")
             // MediaStore may rename on a name clash ("name (1).pdf"); show the real one.
             val actual = resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
             } ?: display
             return PendingDownload(uri, actual, mime, pfd.detachFd())
         } catch (e: Exception) {
+            try {
+                pfd?.close() // a detached pfd is already closed, so this only matters on the failure paths
+            } catch (_: IOException) {
+            }
             uri?.let(::discard)
             throw if (e is IOException) e else IOException(e.message ?: e.javaClass.simpleName, e)
         }
@@ -54,7 +59,7 @@ class DownloadsStore(private val resolver: ContentResolver) {
      * leaves them). Only call before any receive of this process starts.
      */
     @Suppress("DEPRECATION")
-    fun purgePending() {
+    open fun purgePending() {
         val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         val cursor = if (Build.VERSION.SDK_INT >= 30) {
             val args = Bundle().apply {
@@ -72,13 +77,13 @@ class DownloadsStore(private val resolver: ContentResolver) {
     }
 
     /** Clears IS_PENDING so the file becomes visible. */
-    fun publish(uri: Uri) {
+    open fun publish(uri: Uri) {
         val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
         if (resolver.update(uri, values, null, null) < 1) throw IOException("MediaStore update failed")
     }
 
     /** Deletes the row and its file. Never throws: it runs on failure paths. */
-    fun discard(uri: Uri) {
+    open fun discard(uri: Uri) {
         try {
             resolver.delete(uri, null, null)
         } catch (_: Exception) {

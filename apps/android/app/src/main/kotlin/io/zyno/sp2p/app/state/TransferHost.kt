@@ -48,13 +48,13 @@ class TransferHost(
     val core: Sp2pCore = Sp2pCore(BuildConfig.VERSION_NAME),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val keepAlive: (TransferUi?) -> Unit = { KeepAlive.sync(app, it) },
+    private val downloads: DownloadsStore = DownloadsStore(app.contentResolver),
 ) {
     private val _state = MutableStateFlow<TransferUi?>(null)
 
     /** The current transfer, or null. Stays on a terminal state until [dismiss]. */
     val state: StateFlow<TransferUi?> = _state.asStateFlow()
 
-    private val downloads = DownloadsStore(app.contentResolver)
     private val exporter = TreeExporter(app.contentResolver)
 
     @Volatile
@@ -65,6 +65,11 @@ class TransferHost(
 
     @Volatile
     private var timedOut = false
+
+    private val lock = Any()
+
+    @Volatile
+    private var gen = 0L
 
     /** Deletes this app's leftover pending items; every receive waits for it. */
     private val purge: Job = scope.launch(Dispatchers.IO) {
@@ -87,35 +92,46 @@ class TransferHost(
 
     // ─── Receive ─────────────────────────────────────────────
 
-    fun startReceive(link: Sp2pLink, preview: Sp2pPreview?) {
-        if (busy) return
-        begin(
-            TransferUi(
-                kind = Kind.Receive, status = Status.Connecting, name = preview?.name.orEmpty(),
-                size = preview?.size ?: -1, isFolder = preview?.isFolder ?: false, fileCount = preview?.fileCount ?: 0,
-            ),
-        )
-        startJob = scope.launch {
+    /** What the sender previewed, as far as the save decision and the first card need. */
+    internal class ReceiveSpec(val name: String, val size: Long, val isFolder: Boolean, val fileCount: Long)
+
+    fun startReceive(link: Sp2pLink, preview: Sp2pPreview?) = receive(
+        preview?.let { ReceiveSpec(it.name, it.size, it.isFolder, it.fileCount) },
+        startFd = { fd -> core.startReceiveToFd(link, preview, fd, freeSpace()) },
+        startDir = { dir -> core.startReceive(link, preview, dir) },
+    )
+
+    internal fun receive(spec: ReceiveSpec?, startFd: (Int) -> Sp2pTransfer, startDir: (File) -> Sp2pTransfer) {
+        val my = synchronized(lock) {
+            if (busy) return
+            begin(
+                TransferUi(
+                    kind = Kind.Receive, status = Status.Connecting, name = spec?.name.orEmpty(),
+                    size = spec?.size ?: -1, isFolder = spec?.isFolder ?: false, fileCount = spec?.fileCount ?: 0,
+                ),
+            )
+        }
+        // The core calls block (JNI), so start on IO.
+        startJob = scope.launch(Dispatchers.IO) {
             var item: PendingDownload? = null
             var fdHandedOff = false
             try {
                 purge.join()
                 // A single file goes to MediaStore Downloads through a descriptor; a folder, or an
                 // unknown sender (no preview), goes to app storage.
-                if (preview != null && chooseSaveTarget(true, preview.isFolder) == SaveTarget.Downloads) {
+                if (spec != null && chooseSaveTarget(true, spec.isFolder) == SaveTarget.Downloads) {
                     // Assign inside withContext: a cancellation on its return must not lose the item.
                     withContext(Dispatchers.IO) {
-                        downloads.create(preview.name.ifEmpty { "sp2p-download" }).also { item = it }
+                        downloads.create(spec.name.ifEmpty { "sp2p-download" }).also { item = it }
                     }
                     val created = item!!
                     // The core owns (and closes) the descriptor from this call on, even when it throws.
                     fdHandedOff = true
-                    val t = core.startReceiveToFd(link, preview, created.fd, freeSpace())
-                    attach(t, DownloadSession(downloads, created))
+                    attach(startFd(created.fd), DownloadSession(downloads, created), my)
                 } else {
                     // A fresh folder per receive: the core fails with "file exists" when the name is taken.
                     val dir = File(receivedDir(), System.currentTimeMillis().toString()).also { it.mkdirs() }
-                    attach(core.startReceive(link, preview, dir))
+                    attach(startDir(dir), null, my)
                 }
             } catch (e: Throwable) {
                 item?.let { created ->
@@ -123,7 +139,8 @@ class TransferHost(
                         if (!fdHandedOff) {
                             try {
                                 ParcelFileDescriptor.adoptFd(created.fd).close()
-                            } catch (_: IOException) {
+                            } catch (_: Exception) {
+                                // Already closed or invalid: nothing left to release.
                             }
                         }
                         downloads.discard(created.uri)
@@ -131,8 +148,9 @@ class TransferHost(
                 }
                 when (e) {
                     is CancellationException -> throw e
-                    is Sp2pException -> fail(e)
-                    is IOException -> fail(Sp2pException("storage", "Couldn't create the file in Downloads.", e.message.orEmpty()))
+                    is Sp2pException -> fail(e, my)
+                    is IOException -> fail(Sp2pException("storage", "Couldn't create the file in Downloads.", e.message.orEmpty()), my)
+                    is Exception -> fail(Sp2pException("internal", "Something went wrong.", e.toString()), my)
                     else -> throw e
                 }
             }
@@ -142,50 +160,82 @@ class TransferHost(
     // ─── Send ────────────────────────────────────────────────
 
     fun startSend(uris: List<Uri>) {
-        if (uris.isEmpty() || busy) return
-        begin(TransferUi(kind = Kind.Send, status = Status.Preparing, fileCount = uris.size.toLong()))
-        startJob = scope.launch {
+        if (uris.isEmpty()) return
+        val my = synchronized(lock) {
+            if (busy) return
+            begin(TransferUi(kind = Kind.Send, status = Status.Preparing, fileCount = uris.size.toLong()))
+        }
+        startJob = scope.launch(Dispatchers.IO) {
             val resolver = app.contentResolver
             val entries = mutableListOf<Sp2pSendEntry>()
             try {
                 // Open every descriptor now, while the grants are fresh.
-                withContext(Dispatchers.IO) { uris.forEach { entries += Sp2pSendEntry.fromUri(resolver, it) } }
+                uris.forEach { entries += Sp2pSendEntry.fromUri(resolver, it) }
                 val t = core.startSend(entries)
                 _state.update { cur ->
-                    cur?.copy(
+                    if (gen != my) cur
+                    else cur?.copy(
                         name = if (entries.size == 1) entries[0].name else "${entries.size} files",
                         size = entries.sumOf { it.size },
                         isFolder = entries.size > 1,
                         fileCount = entries.size.toLong(),
                     )
                 }
-                attach(t)
+                attach(t, null, my)
             } catch (e: CancellationException) {
                 entries.forEach { it.release() }
                 throw e
             } catch (e: Sp2pException) {
                 entries.forEach { it.release() }
-                fail(e)
+                fail(e, my)
             }
         }
     }
 
     // ─── Shared ──────────────────────────────────────────────
 
-    /** Resets for a new transfer and publishes its first state. */
-    internal fun begin(initial: TransferUi): TransferUi {
+    /**
+     * Resets for a new transfer and publishes its first state. Returns the new
+     * generation: every later step of that transfer carries it, and a step
+     * whose generation is no longer current (cancelled, replaced) is stale.
+     */
+    internal fun begin(initial: TransferUi): Long = synchronized(lock) {
         startJob?.cancel()
         collectJob?.cancel()
         exportJob?.cancel()
+        transfer?.cancel()
         transfer = null
         timedOut = false
+        gen++
         _state.value = initial
-        return initial
+        gen
     }
 
-    /** Follows [t]'s events until its terminal one. */
-    internal fun attach(t: Sp2pTransfer, session: DownloadSession? = null) {
-        transfer = t
+    /**
+     * Follows [t]'s events until its terminal one. If the transfer was
+     * cancelled or replaced while the (blocking) core start was running, [t]
+     * is stale: it is cancelled and drained out of sight, so its MediaStore
+     * session still settles, and it never touches the visible state.
+     */
+    internal fun attach(t: Sp2pTransfer, session: DownloadSession? = null, my: Long = gen) {
+        val live = synchronized(lock) {
+            val s = _state.value
+            if (gen == my && s != null && !s.status.terminal) {
+                transfer = t
+                true
+            } else false
+        }
+        if (!live) {
+            t.cancel()
+            scope.launch {
+                try {
+                    t.events.collect { session?.onEvent(it) }
+                } finally {
+                    if (session != null) withContext(NonCancellable + Dispatchers.IO) { session.abandon() }
+                }
+            }
+            return
+        }
         collectJob?.cancel()
         collectJob = scope.launch {
             try {
@@ -196,8 +246,10 @@ class TransferHost(
                     }
                     // Publish or delete the pending Downloads item before the UI sees the result.
                     val ev = if (session != null) withContext(Dispatchers.IO) { session.onEvent(e) } else e
-                    _state.update { it?.reduce(ev) }
-                    if (session != null && ev is Sp2pEvent.Complete) _state.update { it?.let(session::markSaved) }
+                    _state.update { if (gen == my) it?.reduce(ev) else it }
+                    if (session != null && ev is Sp2pEvent.Complete) {
+                        _state.update { if (gen == my) it?.let(session::markSaved) else it }
+                    }
                 }
             } finally {
                 // Replaced or torn down before a terminal event: never leave a pending item behind.
@@ -206,19 +258,27 @@ class TransferHost(
         }
     }
 
-    private fun fail(e: Sp2pException) = _state.update {
-        it?.copy(status = Status.Failed, errorMessage = e.message, errorDetail = e.detail)
+    private fun fail(e: Sp2pException, my: Long) = _state.update {
+        if (gen == my && it != null && !it.status.terminal) {
+            it.copy(status = Status.Failed, errorMessage = e.message, errorDetail = e.detail)
+        } else it
     }
 
     fun cancel() {
-        val s = _state.value ?: return
-        if (transfer == null && (s.status == Status.Preparing || s.status == Status.Connecting)) {
-            // No core transfer yet: stop the start (it releases what it opened) and show Cancelled.
-            startJob?.cancel()
-            _state.value = s.copy(status = Status.Cancelled)
-            return
+        val t = synchronized(lock) {
+            val s = _state.value ?: return
+            if (s.status.terminal) return
+            if (transfer == null && (s.status == Status.Preparing || s.status == Status.Connecting)) {
+                // No core transfer yet: stop the start (it cleans up what it opened) and show Cancelled.
+                // The new generation makes a core start that is blocked right now stale when it returns.
+                startJob?.cancel()
+                gen++
+                _state.update { if (it != null && !it.status.terminal) it.copy(status = Status.Cancelled) else it }
+                return
+            }
+            transfer
         }
-        transfer?.cancel()
+        t?.cancel()
     }
 
     /** Android's foreground-service time limit hit: stop the transfer with an explanation. */
@@ -227,18 +287,19 @@ class TransferHost(
         cancel()
     }
 
+    // Only move on if the prompt is still showing: a terminal state that landed first must stay.
     fun approve(allow: Boolean) {
         transfer?.approve(allow)
-        if (allow) _state.update { it?.copy(status = Status.Connecting, approval = null) }
+        if (allow) _state.update { if (it?.status == Status.Approval) it.copy(status = Status.Connecting, approval = null) else it }
     }
 
     fun answerRelay(allow: Boolean) {
         transfer?.answerRelay(allow)
-        if (allow) _state.update { it?.copy(status = Status.Connecting) }
+        if (allow) _state.update { if (it?.status == Status.Relay) it.copy(status = Status.Connecting) else it }
     }
 
     /** Clears a finished transfer. A live one is left alone. */
-    fun dismiss() {
+    fun dismiss(): Unit = synchronized(lock) {
         val s = _state.value ?: return
         if (!s.status.terminal) return
         collectJob?.cancel()
@@ -246,6 +307,9 @@ class TransferHost(
         transfer = null
         _state.value = null
     }
+
+    /** Test hook: waits for the start coroutine. */
+    internal fun awaitStart() = kotlinx.coroutines.runBlocking { startJob?.join() }
 
     // ─── Export (folder receive) ─────────────────────────────
 

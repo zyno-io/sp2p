@@ -38,13 +38,13 @@ class TreeCopyPathsTest {
             val root = File(dir, "r").also { it.mkdirs() }
             File(root, "a:b").writeText("1")
             File(root, "a_b").writeText("2")
-            File(root, "x").writeText("3")
-            File(root, "x.").writeText("4")
+            File(root, "x.txt").writeText("3")
+            File(root, "x.txt.").writeText("4")
             val names = TreeCopyPaths.plan(root).drop(1).map { it.segments.last() }
             assertEquals(4, names.size)
             assertEquals(4, names.map { it.lowercase() }.toSet().size)
-            assertEquals(true, names.containsAll(listOf("a_b", "x")))
-            assertEquals(true, names.any { it == "a_b (2)" } && names.any { it == "x (2)" })
+            assertEquals(true, names.containsAll(listOf("a_b", "x.txt")))
+            assertEquals(true, names.any { it == "a_b (2)" } && names.any { it == "x (2).txt" })
         } finally {
             dir.deleteRecursively()
         }
@@ -56,6 +56,11 @@ class TreeCopyPathsTest {
         assertEquals("Y", TreeCopyPaths.unique("Y", used))
         assertEquals("y (2)", TreeCopyPaths.unique("y", used))
         assertEquals("y (3)", TreeCopyPaths.unique("y", used))
+        // The counter goes before the extension.
+        assertEquals("a.txt", TreeCopyPaths.unique("a.txt", used))
+        assertEquals("a (2).txt", TreeCopyPaths.unique("a.txt", used))
+        assertEquals(".hidden", TreeCopyPaths.unique(".hidden", used))
+        assertEquals(".hidden (2)", TreeCopyPaths.unique(".hidden", used))
     }
 
     @Test

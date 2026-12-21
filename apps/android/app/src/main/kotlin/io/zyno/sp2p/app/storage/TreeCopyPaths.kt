@@ -10,11 +10,14 @@ class TreeEntry(val source: File, val segments: List<String>, val isDir: Boolean
 /** Path mapping for copying a received folder into a user-picked tree. No `..`, no separators, no reserved characters. */
 object TreeCopyPaths {
     private const val MAX_NAME = 200
-    /** [base] if free in [used] (compared case-insensitively, as on FAT), else "base (2)", "base (3)"... */
+    /** [base] if free in [used] (compared case-insensitively, as on FAT), else "base (2)", "base (3)"... (before the extension: "a (2).txt") */
     internal fun unique(base: String, used: MutableSet<String>): String {
         var name = base
         var n = 2
-        while (!used.add(name.lowercase())) name = "$base (${n++})"
+        val dot = base.lastIndexOf('.')
+        while (!used.add(name.lowercase())) {
+            name = if (dot > 0) "${base.substring(0, dot)} (${n++})${base.substring(dot)}" else "$base (${n++})"
+        }
         return name
     }
 
