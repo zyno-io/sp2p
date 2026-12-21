@@ -9,6 +9,7 @@ final class ScreenshotTests: XCTestCase {
         "01-home", "02-send-waiting", "03-send-verify", "04-receive-preview",
         "05-receive-nondefault-host", "06-relay-prompt", "07-receive-progress",
         "08-receive-done", "09-error-wrong-code", "10-error-expired",
+        "11-receive-done-photo", "12-send-preparing-photos",
     ]
 
     override func setUp() {

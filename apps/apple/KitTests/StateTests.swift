@@ -60,3 +60,111 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(t.done, 5)
     }
 }
+
+/// Staging dirs and the Save to Photos decision (no Photos library needed).
+final class StagingTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("stagingtests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func testCopyKeepsNameAndMakesDuplicatesUnique() throws {
+        let src = root.appendingPathComponent("IMG_1.HEIC")
+        try Data("x".utf8).write(to: src)
+        let dir = try SendStaging.begin(in: root.appendingPathComponent("staging"))
+        defer { SendStaging.end(dir) }
+        let a = try SendStaging.copyIn(src)
+        let b = try SendStaging.copyIn(src)
+        XCTAssertEqual(a.lastPathComponent, "IMG_1.HEIC")
+        XCTAssertEqual(b.lastPathComponent, "IMG_1 2.HEIC")
+        XCTAssertEqual(a.deletingLastPathComponent().path, dir.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: src.path), "the original is only copied")
+    }
+
+    func testEndRemovesTheDirAndCopyInFailsAfterwards() throws {
+        let src = root.appendingPathComponent("a.mov")
+        try Data("x".utf8).write(to: src)
+        let dir = try SendStaging.begin(in: root.appendingPathComponent("staging"))
+        _ = try SendStaging.copyIn(src)
+        SendStaging.end(dir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+        XCTAssertThrowsError(try SendStaging.copyIn(src))
+    }
+
+    func testPurgeStaleRemovesLeftovers() throws {
+        let staging = root.appendingPathComponent("staging")
+        let stale = try SendStaging.begin(in: staging)
+        try Data("x".utf8).write(to: stale.appendingPathComponent("old.jpg"))
+        SendStaging.purgeStale(in: staging)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+    }
+
+    func testMediaKindFollowsUTType() {
+        func kind(_ p: String, folder: Bool = false, count: Int64 = 1) -> ReceivedMedia.Kind? {
+            ReceivedMedia.kind(path: p, isFolder: folder, fileCount: count)
+        }
+        XCTAssertEqual(kind("/x/IMG_1.HEIC"), .photo)
+        XCTAssertEqual(kind("/x/a.jpg"), .photo)
+        XCTAssertEqual(kind("/x/a.png"), .photo)
+        XCTAssertEqual(kind("/x/a.MOV"), .video)
+        XCTAssertEqual(kind("/x/a.mp4"), .video)
+        XCTAssertNil(kind("/x/a.pdf"))
+        XCTAssertNil(kind("/x/a.zip"))
+        XCTAssertNil(kind("/x/noext"))
+        XCTAssertNil(kind("/x/a.jpg", folder: true, count: 3))
+        XCTAssertNil(kind("/x/a.jpg", count: 2))
+        XCTAssertNil(kind(""))
+    }
+
+    func testMediaKindIgnoresADirectoryNamedLikeAPhoto() throws {
+        let d = root.appendingPathComponent("trip.jpg")
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        XCTAssertNil(ReceivedMedia.kind(path: d.path, isFolder: false, fileCount: 1))
+    }
+}
+
+final class MediaGateTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("gatetests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(at: root) }
+
+    private func kind(_ name: String) throws -> ReceivedMedia.Kind? {
+        let u = root.appendingPathComponent(name)
+        try Data("x".utf8).write(to: u)  // real file: the contentTypeKey branch runs
+        return ReceivedMedia.kind(path: u.path, isFolder: false, fileCount: 1)
+    }
+
+    func testPhotosAcceptsItsImageTypesOnly() throws {
+        for n in ["a.jpg", "a.heic", "a.heif", "a.png", "a.gif", "a.tiff", "a.webp", "a.dng"] {
+            XCTAssertEqual(try kind(n), .photo, n)
+        }
+        XCTAssertNil(try kind("a.svg"))
+        XCTAssertNil(try kind("a.bmp.txt"))
+    }
+
+    func testIncompatibleVideoIsRejected() throws {
+        // Not a decodable movie, so the Photos album rejects it.
+        XCTAssertNil(try kind("a.mov"))
+    }
+
+    func testOutOfSpaceMapping() {
+        let e = CocoaError(.fileWriteOutOfSpace)
+        XCTAssertTrue(SendStaging.isOutOfSpace(e))
+        let wrapped = NSError(domain: "x", code: 1, userInfo: [NSUnderlyingErrorKey: e as NSError])
+        XCTAssertTrue(SendStaging.isOutOfSpace(wrapped))
+        XCTAssertTrue(SendStaging.loadFailureMessage(e, index: 1, count: 2).contains("free space"))
+        XCTAssertTrue(SendStaging.loadFailureMessage(nil, index: 1, count: 2).contains("iCloud"))
+        XCTAssertFalse(SendStaging.isOutOfSpace(CocoaError(.fileReadNoSuchFile)))
+    }
+}

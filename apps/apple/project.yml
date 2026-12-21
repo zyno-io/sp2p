@@ -51,6 +51,10 @@ targets:
         # Received files go to Documents/Received, visible in the Files app.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # Saving a received photo or video to the library (add-only). Picking
+        # photos to send uses PhotosPicker, which runs out of process and needs
+        # no usage description or permission.
+        NSPhotoLibraryAddUsageDescription: SP2P saves photos and videos you receive to your library when you tap Save to Photos.
         # Direct (LAN) candidates: iOS shows the Local Network prompt.
         NSLocalNetworkUsageDescription: SP2P connects directly to the other device on your network when it can.
         # TODO(owner): pion's mDNS candidates use raw multicast UDP, not Bonjour

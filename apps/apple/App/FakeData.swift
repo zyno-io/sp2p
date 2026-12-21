@@ -14,6 +14,7 @@ enum FakeData {
         "01-home", "02-send-waiting", "03-send-verify", "04-receive-preview",
         "05-receive-nondefault-host", "06-relay-prompt", "07-receive-progress",
         "08-receive-done", "09-error-wrong-code", "10-error-expired",
+        "11-receive-done-photo", "12-send-preparing-photos",
     ]
 
     static var now: Date { AppClock.fixed.now() }
@@ -99,6 +100,24 @@ enum FakeData {
             t.error = ErrorInfo(
                 code: "link_expired", message: "This link has expired or was closed.",
                 detail: "session not found")
+            return .transfer(t)
+        case "11-receive-done-photo":
+            var t = recvBase
+            t.status = .done
+            t.name = "IMG_4021.HEIC"
+            t.size = 3_400_000
+            t.isFolder = false
+            t.fileCount = 1
+            t.done = t.size
+            t.total = t.size
+            t.durationMs = 1_800
+            t.savedPath = "/var/mobile/Containers/Data/Application/SP2P/Documents/Received/IMG_4021.HEIC"
+            return .transfer(t)
+        case "12-send-preparing-photos":
+            var t = TransferState(kind: .send, status: .preparing)
+            t.name = "5 photos and videos"
+            t.fileCount = 5
+            t.prepDone = 2
             return .transfer(t)
         default:
             return nil
