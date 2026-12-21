@@ -31,6 +31,23 @@ PATH="$tmp/bin:$PATH" go tool gomobile bind \
   -ldflags "-s -w -X github.com/zyno-io/sp2p/appcore.version=${VERSION}" \
   github.com/zyno-io/sp2p/appcore
 
+# gomobile writes placeholder framework metadata (MinimumOSVersion 100.0,
+# bundle ID "Appcore", a timestamp version, no CFBundleSupportedPlatforms).
+# Xcode embeds Appcore.framework in the app, and App Store validation rejects
+# those values (ITMS-90208), so set real ones on every slice.
+pb=/usr/libexec/PlistBuddy
+pset() { "$pb" -c "Set :$2 $3" "$1" 2>/dev/null || "$pb" -c "Add :$2 string $3" "$1"; }
+for plist in "$OUT"/*/Appcore.framework/Info.plist; do
+  [ -f "$plist" ] || continue
+  case "$plist" in *simulator*) platform=iPhoneSimulator ;; *) platform=iPhoneOS ;; esac
+  pset "$plist" MinimumOSVersion 17.0
+  pset "$plist" CFBundleIdentifier io.zyno.sp2p.appcore
+  pset "$plist" CFBundleShortVersionString 1.0
+  pset "$plist" CFBundleVersion 1
+  "$pb" -c "Delete :CFBundleSupportedPlatforms" "$plist" 2>/dev/null || true
+  "$pb" -c "Add :CFBundleSupportedPlatforms array" -c "Add :CFBundleSupportedPlatforms:0 string $platform" "$plist"
+done
+
 human() { awk -v b="$1" 'BEGIN { printf "%.1f MiB (%d bytes)", b / 1048576, b }'; }
 
 # Each slice is already a single static archive per platform (the simulator

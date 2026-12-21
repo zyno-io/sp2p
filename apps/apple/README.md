@@ -1,7 +1,7 @@
 # SP2P for iOS
 
 Native SwiftUI app (iOS 17+, bundle id `io.zyno.sp2p`) over the Go core
-(`appcore/`, bound with gomobile). Team ID `VUDU4KEQ99`; simulator builds are unsigned, device signing is a later slice (below).
+(`appcore/`, bound with gomobile). Team ID `VUDU4KEQ99`; simulator builds are unsigned, TestFlight signing is below.
 
 ## Layout
 
@@ -100,8 +100,38 @@ sockets. There is no mid-transfer resume, so a transfer cannot survive it.
   `SP2P_APPLE_APP_IDS=VUDU4KEQ99.io.zyno.sp2p` and `SP2P_APPLE_APP_STORE_ID=6850121172`.
 - **Verify:** on a Mac, `swcutil dl -d sp2p.io`; on a device, Settings › Developer › Universal Links diagnostics (needs a signed build with the entitlement).
 - **Simulator CI** stays unsigned (`CODE_SIGNING_ALLOWED=NO`); the team setting does not affect it.
-- **Later slice, device builds and TestFlight:** need a fastlane match setup reading the Signal24 match repo (`git@git.s24.dev:signal24/internal/fastlane.git`, team `VUDU4KEQ99`). CI on this public GitHub repo would need SSH access to git.s24.dev and `MATCH_PASSWORD`, so it is not wired yet.
+- **Device builds and TestFlight:** see [TestFlight releases](#testflight-releases).
 - **TODO:** add `com.apple.developer.networking.multicast` to the entitlements once Apple approves it.
+
+## TestFlight releases
+
+`.github/workflows/ios-release.yml` builds a signed App Store IPA and uploads it
+to TestFlight (no review submission). Lane: `fastlane/Fastfile` `beta`
+(`setup_ci`, App Store Connect API key, read-only `match`, `build_app`,
+`upload_to_testflight`). Fastlane is pinned by `Gemfile.lock`.
+
+- **Trigger:** push a tag `ios-vX.Y.Z` or `ios-vX.Y.Z-suffix` (for example
+  `ios-v0.2.0`), or run the workflow manually from `main` with a `version`
+  input. Both run in the `release` environment (tags `ios-v*` and `main` only).
+- **Versions:** `MARKETING_VERSION` is the `X.Y.Z` part (suffix dropped).
+  `CURRENT_PROJECT_VERSION` (build number) is `github.run_number + 1000`, which
+  is unique and increasing per workflow. Both override `project.yml` through
+  xcodebuild settings. If App Store Connect rejects a build number, raise
+  `BUILD_NUMBER_OFFSET` in the workflow.
+- **Secrets** (`release` environment): `MATCH_GIT_SSH_KEY` (read-only deploy
+  key for the match repo), `MATCH_PASSWORD`, `APP_STORE_CONNECT_API_KEY`
+  (base64 of JSON with `issuer_id`, `key_id`, `private_key`). The git.s24.dev
+  host key is pinned in the workflow.
+- **Signing:** `match` runs `readonly: true`, so CI never creates certificates
+  or profiles. The profile `match AppStore io.zyno.sp2p` must already exist.
+  Every new bundle ID (the App Clip and share extension later) needs its own
+  profile, created by someone with write access to the match repo
+  (`fastlane match appstore -a <bundle id>`), and must be added to the
+  Fastfile's `provisioningProfiles` map.
+- **Export compliance:** `ITSAppUsesNonExemptEncryption` is `false` (standard
+  encryption only, exempt), so builds are testable without answering the
+  export-compliance question.
+- **Output:** the IPA and dSYMs are kept as workflow artifacts for 14 days.
 
 ## Fake states (screenshots)
 
@@ -122,7 +152,5 @@ uploads them as `screenshots-ios-simulator`.
 
 - Photos: no Live Photo pairing (only the original HEIC is sent; `.image` is imported before `.movie`), no per-item
   retry when a library item fails to load.
-- Owner decisions in `project.yml` comments: `ITSAppUsesNonExemptEncryption`,
-  multicast entitlement for mDNS candidates (waiting on Apple approval).
-- Device builds and TestFlight (see Signing and Universal Links).
+- Multicast entitlement for mDNS candidates: waiting on Apple approval (see `project.yml`).
 - `ContinuedProcessing` (iOS 26 `BGContinuedProcessingTask`) is unverified on a device; the simulator cannot run it.
