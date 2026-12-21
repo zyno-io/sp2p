@@ -1,0 +1,59 @@
+name: Desktop release guard
+
+# Desktop releases (desktop-vX.Y.Z) must never be GitHub "Latest": the CLI's
+# releases/latest/download/sp2p_* fallbacks resolve through it. Publishing a
+# draft without --latest=false (the web UI checks "Set as the latest release"
+# by default) makes it Latest, and desktop-release.yml's verify step runs while
+# the release is still a draft, so it can't catch that. This workflow does:
+# when Latest is a desktop-v* tag it restores the newest published v* CLI
+# release as Latest. The window between a manual publish and this fix is
+# seconds to a minute; the README's `gh release edit ... --latest=false` stays
+# the primary path.
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sp2p-desktop-release-guard
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    # No tag gate: the step acts only when Latest is a desktop-v* tag, which
+    # covers a desktop release event and any other event alike.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Keep a CLI release as Latest
+        run: |
+          set -euo pipefail
+          latest() { gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true; }
+          cur="$(latest)"
+          echo "Event tag: ${EVENT_TAG:-none}; current Latest: ${cur:-none}"
+          case "$cur" in
+            desktop-v*) ;;
+            *) echo "Latest is not a desktop release; nothing to do"; exit 0 ;;
+          esac
+          id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select((.draft | not) and (.prerelease | not) and (.tag_name | test("^v[0-9]"))) | [.published_at, .id] | @tsv' \
+            | sort -r | head -n1 | cut -f2)"
+          if [ -z "$id" ]; then
+            echo "::error::Latest is $cur and no published CLI (v*) release exists to restore"
+            exit 1
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f make_latest=true >/dev/null
+          cur="$(latest)"
+          echo "Latest after fix: $cur"
+          case "$cur" in
+            desktop-v*) echo "::error::Latest is still a desktop release ($cur)"; exit 1 ;;
+          esac
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}

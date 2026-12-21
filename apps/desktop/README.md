@@ -71,6 +71,43 @@ URLs or paths. The leak test checks this.
 needs an external `sp2p-server` (it never starts one) and exits 0 when every
 case passed. Most cases use auto transport (TCP and WebRTC race); `app-app-tcp` and `app-app-webrtc` force a lane and require it to carry the transfer. The report lists the method and whether the route was relayed.
 
+## Releasing the desktop app
+
+Desktop releases come from `desktop-vX.Y.Z` tags (`.github/workflows/desktop-release.yml`,
+which reuses the `apps-desktop.yml` build jobs). The workflow builds with
+`-X main.version=X.Y.Z`, makes `sp2p-desktop_darwin_universal.dmg` and
+`sp2p-desktop_windows_amd64.exe`, and creates a **draft** release with
+`checksums-desktop.txt`. Builds are unsigned until the signing secrets below exist.
+
+1. `git tag desktop-vX.Y.Z && git push origin desktop-vX.Y.Z` (from the commit to ship).
+2. Wait for the "Desktop release" run to finish.
+3. Check the draft: three assets, notes, sums.
+4. Publish **with `--latest=false`**: `gh release edit desktop-vX.Y.Z --draft=false --latest=false`.
+5. Verify `curl -sI https://sp2p.io/dl/sp2p-desktop_darwin_universal.dmg` redirects to the new asset, and that
+   `gh api repos/zyno-io/sp2p/releases/latest --jq .tag_name` is still the newest `v*` CLI tag.
+
+**Never let a desktop release become GitHub "Latest".** The CLI's
+`releases/latest/download/sp2p_*` fallbacks resolve through Latest and break
+if it points at a release without CLI assets. The workflow creates the draft
+with `--latest=false` and fails if the release is Latest. Do not publish from
+the web UI without unchecking "Set as the latest release".
+As a safety net, `desktop-release-guard.yml` runs when a release is published or
+edited and, if Latest is a `desktop-v*` tag, makes the newest published `v*` CLI
+release Latest again (seconds to a minute of exposure). It is a backstop, not the
+publish path; you can also run it by hand from the Actions tab.
+
+Optional repository secrets (signing steps are skipped when absent):
+
+| Secret | Purpose |
+|---|---|
+| `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD` | Developer ID Application certificate (base64 .p12) and its password |
+| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Name (TEAMID)` |
+| `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | App Store Connect API key (base64 .p8) for `notarytool` |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | Service principal for Azure Trusted Signing |
+| `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_ACCOUNT`, `AZURE_TRUSTED_SIGNING_PROFILE` | Trusted Signing account details |
+
+The signing steps are untested placeholders; try them on a `desktop-v0.0.0-rc.1` tag.
+
 ## Signing (S1 vs Phase 2b)
 
 S1 builds an ad-hoc signed bundle with the hardened runtime and an empty
