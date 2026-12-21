@@ -49,8 +49,15 @@
                 <data android:scheme="sp2p" android:host="*" android:path="/r" />
             </intent-filter>
 
-            <!-- TODO(later slice): https App Links (android:autoVerify="true") for sp2p.io/r once
-                 /.well-known/assetlinks.json is served. -->
+            <!-- Verified https App Links: https://<appLinkHost>/r#<code>. `path`, not `pathPrefix`
+                 (a prefix would also claim /robots.txt). Keep the sp2p: scheme in its own filter above:
+                 autoVerify applies to the whole filter, and verification needs http(s) only. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${appLinkHost}" android:path="/r" />
+            </intent-filter>
         </activity>
 
         <service

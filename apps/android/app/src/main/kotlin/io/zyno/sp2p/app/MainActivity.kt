@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
         // Relaunching from Recents must not replay the original deep link or share.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         when (intent.action) {
-            Intent.ACTION_VIEW -> intent.data?.let { vm.openLink(it.toString()) }
+            Intent.ACTION_VIEW -> viewLink(intent)?.let { vm.openLink(it) }
             Intent.ACTION_SEND -> {
                 val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 if (uri != null) {
@@ -130,3 +130,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+/**
+ * The link of a VIEW intent: `sp2p://<host>/r#<code>` or a verified `https://<host>/r#<code>` App Link.
+ * The full URI is kept, fragment (the code) included, for `ParseLink`.
+ */
+internal fun viewLink(intent: Intent): String? =
+    if (intent.action == Intent.ACTION_VIEW) intent.data?.toString() else null
