@@ -36,3 +36,11 @@ Thumbs.db
 
 # Local
 .local/
+
+# iOS app
+apps/apple/SP2P.xcodeproj/
+apps/apple/App/Info.plist
+apps/apple/Packages/SP2PKit/Appcore.xcframework/
+apps/apple/Packages/SP2PKit/.build/
+apps/apple/Packages/SP2PKit/.swiftpm/
+apps/apple/build/

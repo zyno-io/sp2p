@@ -36,6 +36,7 @@ internal/
   signal/           WebSocket signaling client
   testturn/         CI-only TURN relay server for relay.spec.ts (+ testturnd/ binary — the one nested exception to the flat layout below)
   transfer/         Frame-based transfer protocol (FrameReadWriter interface)
+apps/apple/         iOS app (SwiftUI + SP2PKit over the gomobile xcframework; XcodeGen project.yml)
 web/src/            TypeScript frontend (esbuild → web/dist/)
 man/                Man pages
 plugins/sp2p/       Agent Skill (skills/sp2p/SKILL.md, embedded by web.go and served at /.well-known/agent-skills/) + Claude Code plugin manifest
