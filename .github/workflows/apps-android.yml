@@ -1,0 +1,96 @@
+name: Apps android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/android/**"
+      - "appcore/**"
+      - "internal/**"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/apps/**"
+      - ".github/workflows/apps-android.yml"
+  pull_request:
+    paths:
+      - "apps/android/**"
+      - "appcore/**"
+      - "internal/**"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/apps/**"
+      - ".github/workflows/apps-android.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Android SDK, platform and NDK
+        working-directory: .
+        run: |
+          # The runner image ships an SDK; make sure ANDROID_HOME points at it.
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;27.1.12297006" "platforms;android-37.1"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+      - name: Build the core AAR
+        run: |
+          set -o pipefail
+          scripts/build-core.sh "ci-${GITHUB_SHA::8}" | tee aar-sizes.txt
+      - name: Build, unit tests, record screenshots
+        run: ./gradlew --no-daemon --console=plain :app:assembleDebug :core:testDebugUnitTest :app:recordRoborazziDebug
+      - name: Upload screenshots
+        id: shots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots-android-jvm
+          path: apps/android/app/build/screenshots
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Summary
+        if: always()
+        env:
+          ARTIFACT_URL: ${{ steps.shots.outputs.artifact-url }}
+        run: |
+          {
+            echo '### Android AAR'
+            echo '```'
+            cat aar-sizes.txt 2>/dev/null || echo 'not built'
+            echo '```'
+            echo
+            echo '### Android UI screenshots (Roborazzi, JVM)'
+            echo
+            echo '| State | Phone light | Phone dark | Tablet light | Tablet dark |'
+            echo '| --- | --- | --- | --- | --- |'
+            mark() { [ -f "app/build/screenshots/$1/$2/$3.png" ] && echo '✅' || echo '❌'; }
+            for s in 01-home 02-send-waiting 03-send-verify 04-receive-preview 05-receive-nondefault-host \
+                     06-relay-prompt 07-receive-progress 08-receive-done 09-error-wrong-code 10-error-expired; do
+              echo "| $s | $(mark phone light $s) | $(mark phone dark $s) | $(mark tablet light $s) | $(mark tablet dark $s) |"
+            done
+            if [ -n "${ARTIFACT_URL:-}" ]; then
+              echo
+              echo "[Download the screenshots]($ARTIFACT_URL)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
