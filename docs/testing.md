@@ -466,7 +466,7 @@ the nomination so the agent nominates another valid pair. That fix is
 proposed upstream as [pion/ice#1021](https://github.com/pion/ice/pull/1021)
 (against `main`, ice v5). Until the pion/webrtc version sp2p uses includes
 it, `go.mod` replaces `pion/ice/v4` with `github.com/zynoconsulting/ice/v4`
-(v4.4.4 plus the same change; `scripts/apps/bind/go.mod` repeats that replace for the apps build, and CI checks the two match). With it, all four CLI↔browser `engines`
+(v4.4.4 plus the same change; `scripts/apps/bind/go.mod` and `apps/desktop/go.mod` repeat that replace for the apps builds, and CI checks they match via `scripts/apps/check-modules.sh`). With it, all four CLI↔browser `engines`
 cells passed 20 of 20 on the same Mac.
 
 Still open: browser↔browser cells on a multi-homed host (neither side uses
@@ -2073,6 +2073,33 @@ reverted with `git revert --no-edit`:
   but `homebrew`'s and `aur`'s `verify-urls.sh` step fails with a sha256
   mismatch against the actually-downloaded bytes — proving the check isn't
   just comparing two copies of the same (wrong) value.
+
+## Desktop app
+
+`.github/workflows/apps-desktop.yml` (path-filtered) has four jobs:
+`core` (module checks, `go test -race ./internal/...`), `frontend` (tsc,
+build, Playwright screenshots), `macos` (universal ad-hoc hardened-runtime
+`.app`, bundle checks, selftest on arm64 and under Rosetta, launch tests)
+and `windows` (NSIS install, registry and Send To checks, selftest through the
+installed exe, launch tests, uninstall).
+
+- **Selftest.** `sp2p-desktop --selftest --server URL [--peer sp2p] [--report FILE]`
+  runs real transfers through the service layer of the shipped binary against
+  an external `sp2p-server`: app-app file and folder, app-to-CLI, CLI-to-app,
+  and a decline/cancel case. Locally: `apps/desktop/scripts/selftest.sh`.
+- **Launch tests.** The scripts under `apps/desktop/scripts/ci/` start the
+  installed app with `sp2p://` links, Open With and Send To arguments and
+  assert what it received through the `SP2P_DESKTOP_TEST_REPORT` JSON-lines
+  hook (session IDs, counts, statuses only). They assert delivery and parsing:
+  `sp2p://` maps to https, so the preview of a loopback test server is
+  expected to fail with `network`.
+- **Screenshots.** Every run uploads `screenshots-desktop-frontend`
+  (Playwright, fake service, light and dark), `screenshots-desktop-macos` and
+  `screenshots-desktop-windows` (native window captures) for 14 days, even
+  when the job fails, and lists the captured states in the job summary.
+  There are no baselines; the PNGs are for people to look at.
+- The macOS minimum is 13 (Go 1.27's linker). Signing and notarization are
+  Phase 2b; these jobs assert ad-hoc signed, unsigned-Windows outputs.
 
 ## Production smoke test
 

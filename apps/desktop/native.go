@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT
+
+package main
+
+import (
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/zyno-io/sp2p/apps/desktop/internal/platform"
+	"github.com/zyno-io/sp2p/apps/desktop/internal/service"
+)
+
+// Native is bound to JavaScript next to the service's UI facade. Everything
+// that needs the OS (pickers, clipboard, the file manager) lives here, and all
+// of it goes by opaque IDs: the bound methods never take a path or return
+// clipboard text. Limit (F12): Wails' own runtime also lets page script
+// forge a window file drop or read the clipboard, so this relies on the CSP
+// and on rendering data with textContent to keep script out of the webview.
+type Native struct {
+	app *application.App
+	svc *service.Service
+}
+
+func (n *Native) window() application.Window {
+	if w, ok := n.app.Window.GetByName("main"); ok {
+		return w
+	}
+	return nil
+}
+
+// PickFilesAndSend shows a multi-file picker and sends the selection as one
+// send.
+func (n *Native) PickFilesAndSend() {
+	d := n.app.Dialog.OpenFile().
+		CanChooseFiles(true).
+		CanChooseDirectories(false).
+		SetTitle("Choose files to send")
+	if w := n.window(); w != nil {
+		d.AttachToWindow(w)
+	}
+	paths, err := d.PromptForMultipleSelection()
+	if err != nil || len(paths) == 0 {
+		return
+	}
+	_, _ = n.svc.SendPaths(paths, service.SrcPicker)
+}
+
+// PickFolderAndSend shows a folder picker and sends the folder.
+func (n *Native) PickFolderAndSend() {
+	d := n.app.Dialog.OpenFile().
+		CanChooseFiles(false).
+		CanChooseDirectories(true).
+		CanCreateDirectories(false).
+		SetTitle("Choose a folder to send")
+	if w := n.window(); w != nil {
+		d.AttachToWindow(w)
+	}
+	dir, err := d.PromptForSingleSelection()
+	if err != nil || dir == "" {
+		return
+	}
+	_, _ = n.svc.SendPaths([]string{dir}, service.SrcPicker)
+}
+
+// PickDestination chooses where a link's transfer is saved.
+func (n *Native) PickDestination(linkID string) {
+	d := n.app.Dialog.OpenFile().
+		CanChooseFiles(false).
+		CanChooseDirectories(true).
+		CanCreateDirectories(true).
+		SetTitle("Save to")
+	if w := n.window(); w != nil {
+		d.AttachToWindow(w)
+	}
+	dir, err := d.PromptForSingleSelection()
+	if err != nil || dir == "" {
+		return
+	}
+	_ = n.svc.SetDestination(linkID, dir)
+}
+
+// PasteLink reads the clipboard and opens it as a link. The text never
+// reaches JavaScript.
+func (n *Native) PasteLink() service.OpenResult {
+	text, ok := n.app.Clipboard.Text()
+	if !ok || text == "" {
+		return service.OpenResult{ErrorCode: "invalid_link", ErrorMessage: "The clipboard has no text."}
+	}
+	return n.svc.OpenLink(text, service.SrcPaste)
+}
+
+// CopyLink puts a send's share link on the clipboard.
+func (n *Native) CopyLink(transferID string) {
+	if url, ok := n.svc.ShareURL(transferID); ok {
+		n.app.Clipboard.SetText(url)
+	}
+}
+
+// Reveal shows a finished receive in Finder or Explorer.
+func (n *Native) Reveal(transferID string) {
+	if path, ok := n.svc.SavedPath(transferID); ok {
+		_ = platform.Reveal(path)
+	}
+}
