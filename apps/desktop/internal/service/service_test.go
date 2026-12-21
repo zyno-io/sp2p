@@ -4,8 +4,10 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -651,4 +653,70 @@ func TestUpdateNoticeIgnoredFromOtherServers(t *testing.T) {
 	if got := h.s.snapshot().UpdateAvailable; got != "" {
 		t.Fatalf("a non-default server planted update %q", got)
 	}
+}
+
+// awakeCalls records KeepAwake calls; flush runs on the calling goroutine
+// after each state change, so the log is complete once a call returns.
+func (h *harness) awakeCalls() func() []bool {
+	var mu sync.Mutex
+	var calls []bool
+	h.s.cfg.KeepAwake = func(a bool) { mu.Lock(); calls = append(calls, a); mu.Unlock() }
+	return func() []bool { mu.Lock(); defer mu.Unlock(); return append([]bool(nil), calls...) }
+}
+
+func wantCalls(t *testing.T, got []bool, want ...bool) {
+	t.Helper()
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("KeepAwake calls = %v, want %v", got, want)
+	}
+}
+
+func TestKeepAwakeSendLifecycle(t *testing.T) {
+	h := newHarness(t)
+	calls := h.awakeCalls()
+	id, _ := h.s.SendPaths([]string{"/x/a"}, SrcDrop)
+	fh := h.core.lastHandle()
+	fh.ls.OnLink("https://sp2p.io/r#"+testCode, testCode)
+	h.waitTransfer(id, StatusWaiting)
+	wantCalls(t, calls()) // waiting does not hold
+	fh.ls.OnPeer("cli")
+	h.waitTransfer(id, StatusConnecting)
+	wantCalls(t, calls(), true)
+	fh.ls.OnProgress(1, 10)
+	h.waitTransfer(id, StatusTransferring)
+	wantCalls(t, calls(), true)
+	fh.ls.OnComplete(10, 5, "")
+	h.waitTransfer(id, StatusDone)
+	wantCalls(t, calls(), true, false)
+}
+
+func TestKeepAwakeOverlappingTransfers(t *testing.T) {
+	h := newHarness(t)
+	calls := h.awakeCalls()
+	a, _ := h.s.SendPaths([]string{"/x/a"}, SrcDrop)
+	fa := h.core.lastHandle()
+	b, _ := h.s.SendPaths([]string{"/x/b"}, SrcDrop)
+	fb := h.core.lastHandle()
+	fa.ls.OnPeer("cli")
+	fb.ls.OnPeer("cli")
+	h.waitTransfer(a, StatusConnecting)
+	h.waitTransfer(b, StatusConnecting)
+	wantCalls(t, calls(), true)
+	fa.ls.OnComplete(1, 1, "")
+	h.waitTransfer(a, StatusDone)
+	wantCalls(t, calls(), true)
+	fb.ls.OnComplete(1, 1, "")
+	h.waitTransfer(b, StatusDone)
+	wantCalls(t, calls(), true, false)
+}
+
+func TestKeepAwakeFailureFromConnecting(t *testing.T) {
+	h := newHarness(t)
+	calls := h.awakeCalls()
+	l := h.openReady(testCode)
+	tid, fh := h.accept(l) // receives start in connecting
+	wantCalls(t, calls(), true)
+	fh.ls.OnError(appcore.CodeInternal, "boom", "")
+	h.waitTransfer(tid, StatusFailed)
+	wantCalls(t, calls(), true, false)
 }

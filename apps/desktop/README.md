@@ -53,6 +53,7 @@ Windows compile check from a Mac:
 - Window close quits on both OSes. Shutdown cancels transfers and waits up to 3 s so senders get `close{cancel}` out.
 - File intents (Open With, Dock, Send To, drop, picker) start sharing immediately; link intents always go preview, then Accept. Receive codes never reach JS: links are opaque IDs, and Paste/Copy/Reveal go by ID.
 - Single instance (`io.zyno.sp2p`): a second launch forwards its argv and exits. macOS delivers files and URLs as Apple Events (files arrive once per file and are coalesced: 300 ms quiet, 2 s max). Windows delivers both as argv.
+- Keep awake: while any transfer is connecting, awaiting approval, on relay or transferring, the app holds an OS assertion against idle system sleep (macOS IOKit, Windows power request); the display may still sleep. Waiting for a receiver does not hold it. Released when the last transfer ends and on shutdown.
 - Server: env `SP2P_SERVER`, else `https://sp2p.io`.
 - Argument rules (all OS input is untrusted): flags come only from the process's own `argv[1]` when it starts with `--`; if `argv[1]` starts with `sp2p:` only it is used; at most 8 links and 10 000 paths per batch and 32 open links.
 

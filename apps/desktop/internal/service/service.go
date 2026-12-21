@@ -60,8 +60,9 @@ type transferEntry struct {
 }
 
 type outItem struct {
-	ev  *StateEvent
-	rep *ReportEvent
+	ev    *StateEvent
+	rep   *ReportEvent
+	awake *bool // KeepAwake transition
 }
 
 // Service is the desktop app's state machine. All methods are safe for
@@ -80,6 +81,7 @@ type Service struct {
 	update    string // highest valid version reported by a default-server transfer, or ""
 	readySeen bool
 	out       []outItem
+	awake     bool // KeepAwake last asked to hold the assertion
 	emitMu    sync.Mutex
 
 	coal coalescer
@@ -171,6 +173,9 @@ func (s *Service) flush() {
 			if it.rep != nil && s.cfg.Report != nil {
 				s.cfg.Report(*it.rep)
 			}
+			if it.awake != nil && s.cfg.KeepAwake != nil {
+				s.cfg.KeepAwake(*it.awake)
+			}
 		}
 	}
 }
@@ -211,12 +216,45 @@ func (s *Service) stampTransferLocked(e *transferEntry) {
 	s.rev++
 	e.st.Rev = s.rev
 	s.queueLocked(outItem{ev: &StateEvent{Rev: s.rev, Transfer: copyTransfer(e.st)}})
+	s.syncAwakeLocked()
 	if e.st.Status != e.reported {
 		e.reported = e.st.Status
 		if e.st.Kind == KindSend {
 			s.reportLocked(ReportEvent{Event: "send", ID: e.st.ID, Status: e.st.Status, Items: e.items, SessionID: e.sessionID})
 		}
 		s.reportLocked(ReportEvent{Event: "transfer", ID: e.st.ID, Kind: e.st.Kind, Status: e.st.Status, ErrorCode: e.st.ErrorCode})
+	}
+}
+
+// activeStatus reports whether a transfer in this status keeps the computer
+// awake. Preparing and waiting do not: a sender can wait hours for a receiver.
+func activeStatus(st string) bool {
+	switch st {
+	case StatusConnecting, StatusApproval, StatusRelay, StatusTransferring:
+		return true
+	}
+	return false
+}
+
+// syncAwakeLocked queues a KeepAwake call when the number of active
+// transfers moves between zero and non-zero.
+func (s *Service) syncAwakeLocked() {
+	if s.cfg.KeepAwake == nil {
+		return
+	}
+	active := false
+	for _, t := range s.transfers {
+		if activeStatus(t.st.Status) {
+			active = true
+			break
+		}
+	}
+	if active && s.closed {
+		active = false // shutting down: never take the assertion again
+	}
+	if active != s.awake {
+		s.awake = active
+		s.queueLocked(outItem{awake: &active})
 	}
 }
 
