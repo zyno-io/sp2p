@@ -86,7 +86,8 @@ jobs:
             echo '| --- | --- | --- | --- | --- |'
             mark() { [ -f "app/build/screenshots/$1/$2/$3.png" ] && echo '✅' || echo '❌'; }
             for s in 01-home 02-send-waiting 03-send-verify 04-receive-preview 05-receive-nondefault-host \
-                     06-relay-prompt 07-receive-progress 08-receive-done 09-error-wrong-code 10-error-expired; do
+                     06-relay-prompt 07-receive-progress 08-receive-done 09-error-wrong-code 10-error-expired \
+                     11-receive-done-downloads 12-receive-done-folder-export; do
               echo "| $s | $(mark phone light $s) | $(mark phone dark $s) | $(mark tablet light $s) | $(mark tablet dark $s) |"
             done
             if [ -n "${ARTIFACT_URL:-}" ]; then

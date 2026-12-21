@@ -24,7 +24,7 @@ data class LinkUi(
     val size: Long = 0,
     val isFolder: Boolean = false,
     val fileCount: Long = 0,
-    val saveTo: String = SAVE_TO,
+    val saveTo: String = SAVE_TO_DOWNLOADS,
     val errorMessage: String = "",
     val errorDetail: String = "",
 )
@@ -56,19 +56,47 @@ data class TransferUi(
     val approval: ApprovalUi? = null,
     val rearm: RearmUi? = null,
     val savedPath: String = "",
+    /** Receive, single file: the MediaStore content URI, its display location ("Downloads") and MIME type. */
+    val savedUri: String = "",
+    val savedWhere: String = "",
+    val savedMime: String = "",
+    /** Receive, folder: the copy to a user-picked tree. */
+    val export: ExportUi = ExportUi.None,
     val durationMs: Long = 0,
     val errorMessage: String = "",
     val errorDetail: String = "",
 ) {
     /** Only while connecting or moving data; a link that merely waits does not hold the screen on. */
     val keepScreenOn: Boolean
+        get() = holdKeepAlive
+
+    /**
+     * Whether a user-initiated job or foreground service must run: only while
+     * connecting, waiting on the user's approval or relay choice, or moving
+     * data. Never while preparing or just waiting for a receiver, and never
+     * after a terminal state.
+     */
+    val holdKeepAlive: Boolean
         get() = status == Status.Connecting || status == Status.Approval ||
             status == Status.Relay || status == Status.Transferring
 }
 
+/** Copy of a received folder to a user-picked tree. */
+sealed interface ExportUi {
+    data object None : ExportUi
+
+    data class Copying(val done: Long, val total: Long) : ExportUi
+
+    data class Done(val where: String) : ExportUi
+
+    data class Failed(val message: String) : ExportUi
+}
+
 val UiState.keepScreenOn: Boolean get() = this is UiState.Transfer && transfer.keepScreenOn
 
-/** Shown on receive cards. MediaStore export is a later slice. */
-const val SAVE_TO = "App storage › Received"
+/** Shown on receive cards: a single file goes to MediaStore Downloads, anything else to app storage. */
+const val SAVE_TO_DOWNLOADS = "Downloads"
+const val SAVE_TO_UNKNOWN = "App storage › Received"
+const val SAVE_TO_APP = "App storage › Received (export afterwards)"
 
 data class AppInfo(val version: String, val server: String)

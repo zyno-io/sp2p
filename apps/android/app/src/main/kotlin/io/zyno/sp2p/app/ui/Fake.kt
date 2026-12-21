@@ -4,10 +4,12 @@ package io.zyno.sp2p.app.ui
 
 import io.zyno.sp2p.app.state.ApprovalUi
 import io.zyno.sp2p.app.state.AppInfo
+import io.zyno.sp2p.app.state.ExportUi
 import io.zyno.sp2p.app.state.Kind
 import io.zyno.sp2p.app.state.LinkStatus
 import io.zyno.sp2p.app.state.LinkUi
 import io.zyno.sp2p.app.state.RearmUi
+import io.zyno.sp2p.app.state.SAVE_TO_APP
 import io.zyno.sp2p.app.state.Status
 import io.zyno.sp2p.app.state.TransferUi
 import io.zyno.sp2p.app.state.UiState
@@ -63,6 +65,7 @@ enum class FakeState(val id: String, val state: UiState) {
             LinkUi(
                 status = LinkStatus.Ready, host = "files.example.net", defaultServer = false, postQuantum = false,
                 name = "design-assets", size = 412 * MIB, isFolder = true, fileCount = 24,
+                saveTo = SAVE_TO_APP,
             ),
         ),
     ),
@@ -99,6 +102,29 @@ enum class FakeState(val id: String, val state: UiState) {
         ),
     ),
 
+    ReceiveDoneDownloads(
+        "11-receive-done-downloads",
+        UiState.Transfer(
+            TransferUi(
+                kind = Kind.Receive, status = Status.Done, name = "invoice-2026-11.pdf", size = (2.4 * MIB).toLong(),
+                fileCount = 1, done = (2.4 * MIB).toLong(), total = (2.4 * MIB).toLong(), durationMs = 3_000,
+                savedUri = "content://media/external/downloads/1042", savedWhere = "Downloads › invoice-2026-11.pdf",
+                savedMime = "application/pdf",
+            ),
+        ),
+    ),
+
+    ReceiveDoneFolderExport(
+        "12-receive-done-folder-export",
+        UiState.Transfer(
+            TransferUi(
+                kind = Kind.Receive, status = Status.Done, name = "design-assets", size = 412 * MIB,
+                isFolder = true, fileCount = 24, done = 412 * MIB, total = 412 * MIB, durationMs = 19_000,
+                savedPath = "Android/data/io.zyno.sp2p/files/Received/design-assets",
+            ),
+        ),
+    ),
+
     ErrorWrongCode(
         "09-error-wrong-code",
         UiState.Link(
@@ -123,6 +149,11 @@ enum class FakeState(val id: String, val state: UiState) {
     ;
 
     companion object {
+        /** The folder export mid-copy, not in the screenshot set but handy for previews. */
+        val exporting = UiState.Transfer(
+            (ReceiveDoneFolderExport.state as UiState.Transfer).transfer.copy(export = ExportUi.Copying(180 * MIB, 412 * MIB)),
+        )
+
         /** An approval prompt, not in the screenshot set but handy for previews. */
         val approval = UiState.Transfer(
             TransferUi(
