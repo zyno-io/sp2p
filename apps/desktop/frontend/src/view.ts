@@ -69,11 +69,28 @@ export async function start(api: Api): Promise<void> {
     empty.classList.toggle("hidden", items.length > 0);
   }
 
+  // ─── Update banner (hidden for the session after "Later") ─
+  const banner = $<HTMLElement>("update-banner");
+  let updateDismissed = false;
+  function renderBanner(): void {
+    const v = store.update;
+    banner.classList.toggle("hidden", updateDismissed || v === "");
+    if (v) $("update-text").textContent = `SP2P ${v} is available.`;
+  }
+  $("update-download").addEventListener("click", () => void act(api.openUpdate()));
+  $("update-later").addEventListener("click", () => {
+    updateDismissed = true;
+    renderBanner();
+  });
+
   // Subscribe first, then snapshot: events racing the snapshot are merged by rev.
   let ready = false;
   api.onState((ev) => {
     store.applyEvent(ev);
-    if (ready) render();
+    if (ready) {
+      render();
+      renderBanner();
+    }
   });
 
   // ─── Send panel ──────────────────────────────────────────
@@ -138,5 +155,6 @@ export async function start(api: Api): Promise<void> {
   }
   ready = true;
   render();
+  renderBanner();
   document.documentElement.dataset.ready = "1";
 }

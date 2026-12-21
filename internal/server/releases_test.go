@@ -426,3 +426,71 @@ func TestReleaseResolver_BackgroundPolling(t *testing.T) {
 		t.Fatalf("after background poll: got %q, want %q", v, "0.3.0")
 	}
 }
+
+func TestReleaseResolver_LatestDesktopVersion(t *testing.T) {
+	releases := []githubRelease{
+		{TagName: "desktop-v0.3.0", Prerelease: true, Assets: []githubAsset{
+			{Name: "sp2p-desktop_darwin_universal.dmg", BrowserDownloadURL: "https://example.com/pre"},
+		}},
+		{TagName: "desktop-v0.2.0", Draft: true, Assets: []githubAsset{
+			{Name: "sp2p-desktop_windows_amd64.exe", BrowserDownloadURL: "https://example.com/draft"},
+		}},
+		{TagName: "desktop-v0.1.5", Assets: []githubAsset{
+			{Name: "sp2p-desktop_darwin_universal.dmg", BrowserDownloadURL: "https://example.com/dmg"},
+			{Name: "sp2p-desktop_windows_amd64.exe", BrowserDownloadURL: "https://example.com/exe"},
+		}},
+		{TagName: "v0.9.0", Assets: []githubAsset{
+			{Name: "sp2p_linux_amd64.tar.gz", BrowserDownloadURL: "https://example.com/linux"},
+		}},
+	}
+	api := newTestGitHubAPI(t, releases)
+	defer api.Close()
+
+	r := newResolverWithURL(api.URL)
+	r.ResolveAssetURL(t.Context(), "sp2p_linux_amd64.tar.gz")
+
+	for os, want := range map[string]string{"darwin": "0.1.5", "windows": "0.1.5", "linux": "", "": ""} {
+		if got := r.LatestDesktopVersion(os); got != want {
+			t.Errorf("LatestDesktopVersion(%q) = %q, want %q", os, got, want)
+		}
+	}
+	if got := r.LatestVersionForPlatform("linux", "amd64"); got != "0.9.0" {
+		t.Errorf("CLI version = %q, want 0.9.0", got)
+	}
+	// Desktop release must not leak into CLI lookups.
+	if got := r.LatestVersionForPlatform("darwin", "arm64"); got != "" {
+		t.Errorf("CLI darwin version = %q, want empty", got)
+	}
+}
+
+func TestSignalHandler_VersionForPlatform_Desktop(t *testing.T) {
+	api := newTestGitHubAPI(t, []githubRelease{
+		{TagName: "desktop-v1.2.3", Assets: []githubAsset{
+			{Name: "sp2p-desktop_darwin_universal.dmg", BrowserDownloadURL: "https://example.com/dmg"},
+		}},
+		{TagName: "v0.9.0", Assets: []githubAsset{
+			{Name: "sp2p_darwin_arm64.tar.gz", BrowserDownloadURL: "https://example.com/cli"},
+		}},
+	})
+	defer api.Close()
+	r := newResolverWithURL(api.URL)
+	r.ResolveAssetURL(t.Context(), "sp2p_darwin_arm64.tar.gz")
+
+	h := &SignalHandler{releases: r, serverVersion: "9.9.9"}
+	if got := h.versionForPlatform("darwin", "arm64", "desktop"); got != "1.2.3" {
+		t.Errorf("desktop darwin = %q, want 1.2.3", got)
+	}
+	if got := h.versionForPlatform("windows", "amd64", "desktop"); got != "" {
+		t.Errorf("desktop windows (no asset) = %q, want empty", got)
+	}
+	if got := h.versionForPlatform("darwin", "arm64", "ios"); got != "" {
+		t.Errorf("ios = %q, want empty", got)
+	}
+	if got := h.versionForPlatform("darwin", "arm64", ""); got != "0.9.0" {
+		t.Errorf("cli = %q, want 0.9.0", got)
+	}
+	nh := &SignalHandler{serverVersion: "9.9.9"}
+	if got := nh.versionForPlatform("darwin", "arm64", "desktop"); got != "" {
+		t.Errorf("nil resolver desktop = %q, want empty", got)
+	}
+}

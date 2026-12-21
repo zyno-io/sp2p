@@ -3,6 +3,9 @@
 package main
 
 import (
+	"runtime"
+	"strings"
+
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/zyno-io/sp2p/apps/desktop/internal/platform"
@@ -100,5 +103,29 @@ func (n *Native) CopyLink(transferID string) {
 func (n *Native) Reveal(transferID string) {
 	if path, ok := n.svc.SavedPath(transferID); ok {
 		_ = platform.Reveal(path)
+	}
+}
+
+// updateAssets maps GOOS to the desktop installer's release asset name. The
+// server redirects /dl/<asset> to the newest desktop release.
+var updateAssets = map[string]string{
+	"darwin":  "sp2p-desktop_darwin_universal.dmg",
+	"windows": "sp2p-desktop_windows_amd64.exe",
+}
+
+// updateURL builds the download URL for the update banner, or "" on an
+// unsupported OS. It is built here, never taken from JavaScript.
+func updateURL(server, goos string) string {
+	asset, ok := updateAssets[goos]
+	if !ok || server == "" {
+		return ""
+	}
+	return strings.TrimRight(server, "/") + "/dl/" + asset
+}
+
+// OpenUpdate opens the default server's download for this OS in the browser.
+func (n *Native) OpenUpdate() {
+	if u := updateURL(n.svc.DefaultServer(), runtime.GOOS); u != "" {
+		_ = n.app.Browser.OpenURL(u)
 	}
 }

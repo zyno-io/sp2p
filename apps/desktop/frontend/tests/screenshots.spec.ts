@@ -21,6 +21,7 @@ const STATES = [
   "14-error-wrong-code",
   "15-error-link-expired",
   "16-receive-transferring-relayed",
+  "17-update-available",
 ];
 const THEMES = ["light", "dark"] as const;
 

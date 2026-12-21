@@ -850,6 +850,8 @@ func TestBootstrap_FilenameRedirect(t *testing.T) {
 		{"apk", "/dl/sp2p_x86_64.apk", http.StatusFound, githubReleaseBaseURL + "/sp2p_x86_64.apk"},
 		{"tar.gz", "/dl/sp2p_linux_amd64.tar.gz", http.StatusFound, githubReleaseBaseURL + "/sp2p_linux_amd64.tar.gz"},
 		{"zip", "/dl/sp2p_windows_amd64.zip", http.StatusFound, githubReleaseBaseURL + "/sp2p_windows_amd64.zip"},
+		{"desktop dmg", "/dl/sp2p-desktop_darwin_universal.dmg", http.StatusFound, githubReleaseBaseURL + "/sp2p-desktop_darwin_universal.dmg"},
+		{"desktop exe", "/dl/sp2p-desktop_windows_amd64.exe", http.StatusFound, githubReleaseBaseURL + "/sp2p-desktop_windows_amd64.exe"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -877,6 +879,7 @@ func TestBootstrap_FilenameValidation(t *testing.T) {
 		{"path traversal", "/dl/sp2p_../../etc/passwd.tar.gz", http.StatusBadRequest},
 		{"backslash", "/dl/sp2p_foo\\.tar.gz", http.StatusBadRequest},
 		{"bad extension", "/dl/sp2p_linux.exe", http.StatusBadRequest},
+		{"non-desktop dmg", "/dl/sp2p_darwin.dmg", http.StatusBadRequest},
 		{"empty filename", "/dl/", http.StatusBadRequest},
 	}
 	for _, tt := range tests {

@@ -36,7 +36,7 @@ type githubAsset struct {
 // resolvedAsset holds the download URL and version for a cached asset.
 type resolvedAsset struct {
 	url     string
-	version string // tag_name with "v" prefix stripped
+	version string // tag_name with "desktop-v" or "v" prefix stripped
 }
 
 // ReleaseResolver fetches the GitHub releases list and resolves asset download
@@ -156,6 +156,32 @@ func (r *ReleaseResolver) LatestVersionForPlatform(clientOS, clientArch string) 
 	return ""
 }
 
+// LatestDesktopVersion returns the latest desktop app release version for the
+// given OS, or empty string if unknown. Desktop releases are tagged
+// desktop-vX.Y.Z and carry their own assets, so they never affect CLI versions.
+func (r *ReleaseResolver) LatestDesktopVersion(clientOS string) string {
+	var assetName string
+	switch clientOS {
+	case "darwin":
+		assetName = "sp2p-desktop_darwin_universal.dmg"
+	case "windows":
+		assetName = "sp2p-desktop_windows_amd64.exe"
+	default:
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.cache[assetName].version
+}
+
+// releaseVersion derives the version from a release tag ("desktop-v" or "v" prefix).
+func releaseVersion(tag string) string {
+	if v, ok := strings.CutPrefix(tag, "desktop-v"); ok {
+		return v
+	}
+	return strings.TrimPrefix(tag, "v")
+}
+
 // refresh fetches the releases list from GitHub and rebuilds the cache.
 // For each asset name, the first (newest) non-prerelease, non-draft release wins.
 // Fetches up to 100 releases in a single request.
@@ -204,7 +230,7 @@ func (r *ReleaseResolver) refresh(ctx context.Context) error {
 		if rel.Draft || rel.Prerelease {
 			continue
 		}
-		version := strings.TrimPrefix(rel.TagName, "v")
+		version := releaseVersion(rel.TagName)
 		for _, asset := range rel.Assets {
 			if _, exists := cache[asset.Name]; !exists {
 				cache[asset.Name] = resolvedAsset{

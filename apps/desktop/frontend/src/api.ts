@@ -39,4 +39,6 @@ export interface Api {
   pasteLink(): Promise<OpenResult>;
   copyLink(transferId: string): Promise<void>;
   reveal(transferId: string): Promise<void>;
+  // Opens the default server's download for this OS (the Go side builds the URL).
+  openUpdate(): Promise<void>;
 }

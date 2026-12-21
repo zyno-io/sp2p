@@ -66,6 +66,12 @@ func (h *BootstrapHandler) ServeRecvScript(w http.ResponseWriter, r *http.Reques
 // validAssetExtensions lists file extensions allowed for /dl/{filename} requests.
 var validAssetExtensions = []string{".tar.gz", ".zip", ".deb", ".rpm", ".apk"}
 
+// desktopAssetPrefix and desktopAssetExtensions allow the desktop app's
+// installers (.dmg, .exe) for names starting with the prefix only.
+const desktopAssetPrefix = "sp2p-desktop_"
+
+var desktopAssetExtensions = []string{".dmg", ".exe"}
+
 // ServeBinary handles two URL patterns:
 //   - /dl/{os}/{arch}   — redirects to the platform-specific archive
 //   - /dl/{filename}    — redirects to a named asset (e.g. sp2p_amd64.deb)
@@ -163,6 +169,14 @@ func (h *BootstrapHandler) serveBinaryByFilename(w http.ResponseWriter, r *http.
 		if strings.HasSuffix(filename, ext) {
 			validExt = true
 			break
+		}
+	}
+	if !validExt && strings.HasPrefix(filename, desktopAssetPrefix) {
+		for _, ext := range desktopAssetExtensions {
+			if strings.HasSuffix(filename, ext) {
+				validExt = true
+				break
+			}
 		}
 	}
 	if !validExt {
