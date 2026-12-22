@@ -506,6 +506,10 @@ When TLS is active and `-addr` is not set, the server listens on `:443`.
 | `-turn-username` | `SP2P_TURN_USERNAME` | | TURN static username (mutually exclusive with `-turn-secret`) |
 | `-turn-password` | `SP2P_TURN_PASSWORD` | | TURN static password (mutually exclusive with `-turn-secret`) |
 
+### Desktop update endpoint
+
+`GET /api/desktop/update?os=darwin|windows` tells the desktop app whether a newer release exists. It answers `{"version":"0.1.1","url":"<installer download URL>","sha256":"<hex>"}` for the newest published, non-prerelease `desktop-v*` GitHub release that has the platform's installer, with the SHA-256 taken from that release's `checksums-desktop.txt`. It answers 404 when there is no such release or its checksum is not known yet, and 400 for any other `os`. Responses carry `Cache-Control: public, max-age=300` so a CDN can share them. The endpoint reads only the release list the server already polls every minute; a request never calls the GitHub API. The server downloads each release's checksum file once per tag (64 KiB cap) and retries on later refreshes if that failed. Requests are rate limited per IP (60 a minute). The server does not sign anything: the app verifies the installer's code signature itself (see `apps/desktop/README.md`).
+
 ### Universal Links / App Links
 
 The native apps can claim your server's `/r` links. This is off unless you configure it, and `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json` answer 404 until you do.

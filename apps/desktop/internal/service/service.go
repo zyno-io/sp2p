@@ -78,7 +78,9 @@ type Service struct {
 	links     map[string]*linkEntry
 	transfers map[string]*transferEntry
 	closed    bool
-	update    string // highest valid version reported by a default-server transfer, or ""
+	update    string // highest valid version reported by the updater or a default-server transfer, or ""
+	updReady  string // version the updater has verified and staged, or ""
+	updError  string // the updater's failure message, or ""
 	readySeen bool
 	out       []outItem
 	awake     bool // KeepAwake last asked to hold the assertion
@@ -275,7 +277,7 @@ func (s *Service) nextSeqLocked() int64 { s.seq++; return s.seq }
 // frontend is up.
 func (s *Service) snapshot() Snapshot {
 	s.mu.Lock()
-	snap := Snapshot{Rev: s.rev, UpdateAvailable: s.update, Links: []LinkState{}, Transfers: []TransferState{}}
+	snap := Snapshot{Rev: s.rev, UpdateAvailable: s.update, UpdateReady: s.updReady, UpdateError: s.updError, Links: []LinkState{}, Transfers: []TransferState{}}
 	for _, e := range s.links {
 		snap.Links = append(snap.Links, e.st)
 	}
@@ -921,6 +923,40 @@ func (l *listener) OnConnection(method, state string, relayed bool, detail strin
 		return
 	}
 	l.update(func(t *transferEntry) { t.st.Method, t.st.Relayed = method, relayed })
+}
+
+// SetUpdateState records the updater's status and sends it to the UI. The
+// version can only raise the known highest version, never lower it.
+func (s *Service) SetUpdateState(available, ready, errMsg string) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if available != "" && appcore.IsNewerVersion("0.0.0", available) &&
+		(s.update == "" || appcore.IsNewerVersion(s.update, available)) {
+		s.update = available
+	}
+	s.updReady, s.updError = ready, errMsg
+	s.rev++
+	s.queueLocked(outItem{ev: &StateEvent{
+		Rev: s.rev, UpdateStatus: true, UpdateAvailable: s.update, UpdateReady: ready, UpdateError: errMsg,
+	}})
+	s.mu.Unlock()
+	s.flush()
+}
+
+// Busy reports whether any transfer is still running or a share link is live,
+// so the app must not restart now.
+func (s *Service) Busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.transfers {
+		if !t.isFinal {
+			return true
+		}
+	}
+	return false
 }
 
 // OnUpdateAvailable remembers the highest version reported. Only transfers

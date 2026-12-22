@@ -41,4 +41,7 @@ export interface Api {
   reveal(transferId: string): Promise<void>;
   // Opens the default server's download for this OS (the Go side builds the URL).
   openUpdate(): Promise<void>;
+  // Quits and relaunches into the update that is ready. "ok", "busy" (a
+  // transfer or share link is live) or "unavailable".
+  restartToUpdate(): Promise<string>;
 }

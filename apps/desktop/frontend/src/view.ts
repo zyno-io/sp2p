@@ -70,16 +70,51 @@ export async function start(api: Api): Promise<void> {
   }
 
   // ─── Update banner (hidden for the session after "Later") ─
+  // A verified update replaces "Download" with "Restart to update", which is
+  // disabled (with a hint) while a transfer or share link is live. A failed
+  // automatic update falls back to the browser download.
   const banner = $<HTMLElement>("update-banner");
-  let updateDismissed = false;
-  function renderBanner(): void {
-    const v = store.update;
-    banner.classList.toggle("hidden", updateDismissed || v === "");
-    if (v) $("update-text").textContent = `SP2P ${v} is available.`;
+  const restartBtn = $<HTMLButtonElement>("update-restart");
+  const downloadBtn = $<HTMLButtonElement>("update-download");
+  let dismissedKey = "";
+  function bannerKey(): string {
+    return `${store.updateReady ? "ready" : store.updateError ? "error" : "available"}:${store.update}`;
   }
-  $("update-download").addEventListener("click", () => void act(api.openUpdate()));
+  function renderBanner(): void {
+    const ready = store.updateReady;
+    const v = ready || store.update;
+    banner.classList.toggle("hidden", v === "" || dismissedKey === bannerKey());
+    restartBtn.classList.toggle("hidden", ready === "");
+    downloadBtn.classList.toggle("hidden", ready !== "");
+    if (ready) {
+      const busy = store.busy();
+      restartBtn.disabled = busy;
+      $("update-text").textContent = busy
+        ? `SP2P ${ready} is ready. Finish or stop your transfers to restart.`
+        : `SP2P ${ready} is ready to install.`;
+    } else if (v) {
+      $("update-text").textContent = store.updateError
+        ? `SP2P ${v} could not be installed automatically. Download it manually.`
+        : `SP2P ${v} is available.`;
+    }
+  }
+  restartBtn.addEventListener("click", () => {
+    restartBtn.disabled = true;
+    void api
+      .restartToUpdate()
+      .then((r) => {
+        if (r === "busy") ctx.notify("Finish or stop your transfers, then restart to update.");
+        else if (r !== "ok") ctx.notify("The update is not ready yet.");
+        renderBanner();
+      })
+      .catch(() => {
+        ctx.notify("Something went wrong.");
+        renderBanner();
+      });
+  });
+  downloadBtn.addEventListener("click", () => void act(api.openUpdate()));
   $("update-later").addEventListener("click", () => {
-    updateDismissed = true;
+    dismissedKey = bannerKey();
     renderBanner();
   });
 

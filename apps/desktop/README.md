@@ -12,6 +12,7 @@ installer `sp2p-desktop_windows_amd64.exe`.
 |---|---|
 | `internal/service` | App logic, no UI toolkit. Bound to JS only through the `UI` facade. Tested with `-race` on Linux. |
 | `internal/platform` | Downloads dir, free space, reveal in Finder/Explorer. |
+| `internal/updater` | In-app auto-update: check, download, verify signature, apply (see Updates). |
 | `internal/selftest` | `--selftest`: real transfers through the service in the shipped binary. |
 | `main.go`, `native.go`, `intake_*.go`, `report.go` | The shell: window, single instance, OS intents, pickers, clipboard, test report. |
 | `frontend/` | Vanilla TS + esbuild. A pure view of the service state. Generated `bindings/` are committed. |
@@ -70,6 +71,23 @@ URLs or paths. The leak test checks this.
 `--selftest --server URL [--peer sp2p] [--report FILE] [--size 8MiB] [--timeout 5m]`
 needs an external `sp2p-server` (it never starts one) and exits 0 when every
 case passed. Most cases use auto transport (TCP and WebRTC race); `app-app-tcp` and `app-app-webrtc` force a lane and require it to carry the transfer. The report lists the method and whether the route was relayed.
+
+## Updates
+
+The app updates itself in the background; the banner's browser download stays as the fallback.
+
+**How it works.** About 30 s after launch, then every 6 h while running, the updater asks the default server `GET /api/desktop/update?os=<GOOS>` (version, download URL, SHA-256; no user data, User-Agent `sp2p-desktop/<version>`, 15 s timeout). The last answer and check time live in `update.json` under the user config dir (`~/Library/Application Support/sp2p-desktop`, `%AppData%\sp2p-desktop`), so restarts do not re-check within 6 h. A strictly newer semver is downloaded (300 MB cap) to `updates/` in the same dir, its SHA-256 is compared with the server's, and the platform verifier runs. Only one update is kept. Download errors retry with backoff (5 min doubling, up to 6 h).
+
+**Trust model.** The server only decides what to download. Nothing is applied until the installer passes a code-signature check done on the user's machine, so a compromised server can at most make the app refuse an update.
+
+- macOS: mount the DMG read-only (`hdiutil attach -nobrowse -readonly -noautoopen -mountrandom`), then `codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[subject.OU] = "VUDU4KEQ99"'` on `SP2P.app`; `CFBundleIdentifier` must equal the running app's and `CFBundleShortVersionString` the expected version. The app is `ditto`-copied to a hidden sibling of the installed bundle (`.SP2P.app.update-<pid>`), re-verified, and swapped in on apply (rename old aside, rename new in, delete old, roll back on error).
+- Windows: `Get-AuthenticodeSignature` must report `Valid`, the signer's `O=` or `CN=` must contain `Signal24`, and the file's ProductVersion must equal the expected version. The path goes to PowerShell through an environment variable, never into the script text. Apply runs a hidden, detached PowerShell that waits for the app's PID, runs `<installer> /S` (the per-user NSIS installer, no UAC, no prompts), relaunches `sp2p-desktop.exe` if asked, and deletes the installer.
+
+**UX.** When an update is ready the banner reads "Restart to update". It is disabled, with a hint, while any transfer or share link is live. Quitting (window close, Cmd-Q) with an update ready applies it without relaunching; every quit path goes through Wails' `OnShutdown`, after transfers are cancelled. A verification failure deletes the download, logs it and shows "could not be installed automatically" with the existing Download button.
+
+**Fallbacks (browser download instead).** macOS: the bundle is not writable, is translocated (`/AppTranslocation/`), runs from `/Volumes/`, or is not a bundle. Windows: the exe is not in `%LOCALAPPDATA%\Programs\SP2P`. A failed check never blocks the app.
+
+**Off switches.** Dev builds (`version` is `dev`, empty or not semver) and `SP2P_DESKTOP_NO_UPDATE=1` never check. The selftest returns before the updater exists, and the macOS and Windows launch tests set the variable. Real verification needs published signed releases; the Go tests drive the logic through fake verifier, applier and command-runner interfaces.
 
 ## Releasing the desktop app
 

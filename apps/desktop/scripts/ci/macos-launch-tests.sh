@@ -62,6 +62,7 @@ cleanup() {
   done
   launchctl unsetenv SP2P_SERVER
   launchctl unsetenv SP2P_DESKTOP_TEST_REPORT
+  launchctl unsetenv SP2P_DESKTOP_NO_UPDATE
   "$LSREGISTER" -u "$APP" >/dev/null 2>&1
   osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to false' >/dev/null 2>&1 || true
   if [ "$rc" -ne 0 ] && [ -s "$REPORT" ]; then
@@ -166,6 +167,7 @@ printf 'two\n' >"$WORK/f2.txt"
 
 launchctl setenv SP2P_SERVER "$SERVER_URL"
 launchctl setenv SP2P_DESKTOP_TEST_REPORT "$REPORT"
+launchctl setenv SP2P_DESKTOP_NO_UPDATE 1 # the in-app updater must not run in tests
 
 echo "== a. cold launch, idle"
 reset_report
@@ -213,7 +215,7 @@ echo "== e. direct-exec second instance (C)"
 MAIN="$(main_pid)"
 start_sender C
 SESSION_C="$SESSION"
-SP2P_SERVER="$SERVER_URL" SP2P_DESKTOP_TEST_REPORT="$REPORT" \
+SP2P_SERVER="$SERVER_URL" SP2P_DESKTOP_TEST_REPORT="$REPORT" SP2P_DESKTOP_NO_UPDATE=1 \
   "$EXE" "sp2p://$HOSTPORT/r#$SENDER_CODE" >/dev/null 2>&1 &
 SECOND=$!
 exited=0

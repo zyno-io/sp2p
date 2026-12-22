@@ -368,6 +368,7 @@ jobs:
           fi
           launchctl unsetenv SP2P_SERVER || true
           launchctl unsetenv SP2P_DESKTOP_TEST_REPORT || true
+          launchctl unsetenv SP2P_DESKTOP_NO_UPDATE || true
 
   windows:
     runs-on: windows-latest

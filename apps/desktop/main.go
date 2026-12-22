@@ -83,7 +83,8 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "sp2p-desktop:", err)
 		return 1
 	}
-	native := &Native{svc: svc}
+	upd := newUpdater(svc)
+	native := &Native{svc: svc, upd: upd}
 	application.RegisterEvent[service.StateEvent]("sp2p:state")
 	app = application.New(application.Options{
 		Name:        "SP2P",
@@ -106,7 +107,13 @@ func run() int {
 				}
 			},
 		},
-		OnShutdown: func() { svc.Shutdown(shutdownGrace); keepAwake.set(false) },
+		// Every quit path (window close, Cmd-Q, the Windows close button, "Restart
+		// to update") ends here, after transfers have been cancelled.
+		OnShutdown: func() {
+			svc.Shutdown(shutdownGrace)
+			keepAwake.set(false)
+			applyUpdateOnQuit(upd)
+		},
 	})
 	native.app = app
 
@@ -136,6 +143,7 @@ func run() int {
 
 	cwd, _ := os.Getwd()
 	svc.HandleArgs(os.Args[1:], cwd, service.SrcArgv)
+	upd.Start()
 
 	if err := app.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "sp2p-desktop:", err)
