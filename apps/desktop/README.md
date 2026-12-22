@@ -76,7 +76,7 @@ case passed. Most cases use auto transport (TCP and WebRTC race); `app-app-tcp` 
 
 The app updates itself in the background; the banner's browser download stays as the fallback.
 
-**How it works.** About 30 s after launch, then every 6 h while running, the updater asks the default server `GET /api/desktop/update?os=<GOOS>` (version, download URL, SHA-256; no user data, User-Agent `sp2p-desktop/<version>`, 15 s timeout). The last answer and check time live in `update.json` under the user config dir (`~/Library/Application Support/sp2p-desktop`, `%AppData%\sp2p-desktop`), so restarts do not re-check within 6 h. A strictly newer semver is downloaded (300 MB cap) to `updates/` in the same dir, its SHA-256 is compared with the server's, and the platform verifier runs. Only one update is kept. Download errors retry with backoff (5 min doubling, up to 6 h).
+**How it works.** About 5 s after every launch, then every 6 h while running, the updater asks the default server `GET /api/desktop/update?os=<GOOS>` (version, download URL, SHA-256; no user data, User-Agent `sp2p-desktop/<version>`, 15 s timeout). A strictly newer semver is downloaded (300 MB cap) to `updates/` under the user config dir (`~/Library/Application Support/sp2p-desktop`, `%AppData%\sp2p-desktop`), its SHA-256 is compared with the server's, and the platform verifier runs. Only one update is kept. Download errors retry with backoff (5 min doubling, up to 6 h).
 
 **Trust model.** The server only decides what to download. Nothing is applied until the installer passes a code-signature check done on the user's machine, so a compromised server can at most make the app refuse an update.
 
