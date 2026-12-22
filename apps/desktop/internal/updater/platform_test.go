@@ -228,6 +228,9 @@ func TestMacCanApply(t *testing.T) {
 }
 
 func TestBundleFromExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("macOS bundle paths")
+	}
 	if got := BundleFromExecutable("/Applications/SP2P.app/Contents/MacOS/sp2p-desktop"); got != "/Applications/SP2P.app" {
 		t.Errorf("got %q", got)
 	}
