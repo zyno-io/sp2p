@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -285,7 +286,8 @@ func TestWindowsVerifier(t *testing.T) {
 		}
 		// The path travels in the environment, never in the script text.
 		cl := calls[0]
-		if len(cl.env) != 1 || !strings.HasPrefix(cl.env[0], "SP2P_UPDATE_FILE=") || strings.Contains(strings.Join(cl.args, " "), "calc.exe") {
+		wantEnv0 := `PSModulePath=C:\Windows\System32\WindowsPowerShell\v1.0\Modules`
+		if len(cl.env) != 2 || cl.env[0] != wantEnv0 || !strings.HasPrefix(cl.env[1], "SP2P_UPDATE_FILE=") || strings.Contains(strings.Join(cl.args, " "), "calc.exe") {
 			t.Errorf("%s: unsafe invocation %+v", tc.name, cl)
 		}
 		if cl.name != `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` {
@@ -376,6 +378,9 @@ func TestWindowsApplier(t *testing.T) {
 }
 
 func TestMacSwapAtomicPath(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("renamex_np RENAME_SWAP is macOS-only")
+	}
 	c, _, _ := macEnv(t)
 	staged := c.stagingPath("0.2.0")
 	_ = os.MkdirAll(filepath.Join(staged, "Contents"), 0o755)

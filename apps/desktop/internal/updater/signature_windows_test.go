@@ -17,7 +17,7 @@ func realReport(t *testing.T, path string) *signatureReport {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	args := append(append([]string{}, psArgs...), psVerifyScript)
-	out, err := ExecRunner(ctx, []string{"SP2P_UPDATE_FILE=" + path}, powershell(os.Getenv), args...)
+	out, err := ExecRunner(ctx, psEnv(os.Getenv, "SP2P_UPDATE_FILE="+path), powershell(os.Getenv), args...)
 	if err != nil {
 		t.Fatalf("signature script on %s: %v\n%s", path, err, out)
 	}

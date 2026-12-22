@@ -86,6 +86,21 @@ func powershell(getenv func(string) string) string {
 	return "powershell"
 }
 
+// psEnv pins PSModulePath to Windows PowerShell's own modules. An inherited
+// PowerShell 7 module path (the app started from a pwsh session) makes 5.1
+// load PS7's Microsoft.PowerShell.Security, and Get-AuthenticodeSignature
+// then fails to load.
+func psEnv(getenv func(string) string, env ...string) []string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	mods := ""
+	if root := strings.TrimRight(getenv("SystemRoot"), `\/`); root != "" {
+		mods = root + `\System32\WindowsPowerShell\v1.0\Modules`
+	}
+	return append([]string{"PSModulePath=" + mods}, env...)
+}
+
 // WindowsConfig configures the Windows verifier and applier.
 type WindowsConfig struct {
 	Run Runner // nil = ExecRunner
@@ -171,7 +186,7 @@ func (r *signatureReport) check(version string) error {
 // Verify implements Verifier. The installer itself is the staged payload.
 func (v WindowsVerifier) Verify(ctx context.Context, exe, version string) (string, error) {
 	args := append(append([]string{}, psArgs...), psVerifyScript)
-	out, err := v.C.run()(ctx, []string{"SP2P_UPDATE_FILE=" + exe}, powershell(v.C.Getenv), args...)
+	out, err := v.C.run()(ctx, psEnv(v.C.Getenv, "SP2P_UPDATE_FILE="+exe), powershell(v.C.Getenv), args...)
 	if err != nil {
 		return "", fmt.Errorf("signature check: %w", err)
 	}
@@ -219,7 +234,7 @@ func (a WindowsApplier) Apply(installer string, relaunch bool) error {
 		"SP2P_UPDATE_RELAUNCH=" + rel,
 	}
 	args := append(append([]string{}, psArgs...), psApplyScript)
-	if err := spawn(env, powershell(c.Getenv), append([]string{"-WindowStyle", "Hidden"}, args...)...); err != nil {
+	if err := spawn(psEnv(c.Getenv, env...), powershell(c.Getenv), append([]string{"-WindowStyle", "Hidden"}, args...)...); err != nil {
 		return fmt.Errorf("start installer helper: %w", err)
 	}
 	return nil
@@ -235,7 +250,7 @@ func (a WindowsApplier) RelaunchCurrent() error {
 	}
 	env := []string{fmt.Sprintf("SP2P_UPDATE_PID=%d", c.PID), "SP2P_UPDATE_EXE=" + c.Exe}
 	args := append(append([]string{}, psArgs...), psRelaunchScript)
-	if err := spawn(env, powershell(c.Getenv), append([]string{"-WindowStyle", "Hidden"}, args...)...); err != nil {
+	if err := spawn(psEnv(c.Getenv, env...), powershell(c.Getenv), append([]string{"-WindowStyle", "Hidden"}, args...)...); err != nil {
 		return fmt.Errorf("relaunch: %w", err)
 	}
 	return nil
