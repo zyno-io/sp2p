@@ -50,7 +50,7 @@ async function openReceive(page: Page, ua: string, opts: { storeConfig?: boolean
 
 test.describe("Open in app (receive page)", () => {
   test("iOS: sp2p:// link built from the code, fragment cleared", async ({ page }) => {
-    await openReceive(page, UA.iphone);
+    await openReceive(page, UA.iphone, { storeConfig: true });
     const link = page.locator(".app-open-link");
     await expect(link).toBeVisible();
     const host = new URL(page.url()).host;
@@ -60,8 +60,11 @@ test.describe("Open in app (receive page)", () => {
     expect(page.url()).not.toContain(CODE);
     // Browser receive stays the primary action.
     await expect(page.locator(".confirm-btn")).toBeVisible();
-    // No store configured on the test server: no badges.
-    await expect(page.locator(".store-badge:visible")).toHaveCount(0);
+  });
+
+  test("iOS: nothing about apps without an App Store listing", async ({ page }) => {
+    await openReceive(page, UA.iphone);
+    await expect(page.locator(".app-open")).toBeHidden();
   });
 
   test("iOS: App Store badge appears when configured", async ({ page }) => {
@@ -83,18 +86,21 @@ test.describe("Open in app (receive page)", () => {
     await expect(page.locator(".store-badge-play")).toBeVisible();
   });
 
-  test("desktop: no download badge without a published release", async ({ page }) => {
+  test("desktop: nothing about apps without a published release", async ({ page }) => {
     await openReceive(page, UA.mac);
-    await expect(page.locator(".app-open-link")).toBeVisible();
-    await expect(page.locator(".store-badge-desktop")).toBeHidden();
+    await expect(page.locator(".app-open")).toBeHidden();
+  });
+
+  test("Android: nothing about apps without a Play listing", async ({ page }) => {
+    await openReceive(page, UA.android);
+    await expect(page.locator(".app-open")).toBeHidden();
   });
 
   test("raw placeholders are treated as unset", async ({ page }) => {
     await openReceive(page, UA.android, { raw: true });
-    await expect(page.locator(".store-badge-play")).toBeHidden();
+    await expect(page.locator(".app-open")).toBeHidden();
     const href = (await page.locator(".app-open-link").getAttribute("href"))!;
     expect(href).not.toContain("{{");
-    expect(href).toContain("package=io.zyno.sp2p;");
   });
 
   test("macOS: desktop link and download link", async ({ page }) => {

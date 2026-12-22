@@ -6,9 +6,15 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
 ### Added
 
 - `sp2p receive`, `rsync recv` and `tunnel connect` accept a full share link (`https://HOST/r#CODE`, `sp2p://HOST/r#CODE`, or `sp2p://HOST/r?c=CODE`) as well as a bare code. The link names the server for that run; a conflicting `-server`, `SP2P_SERVER` or config-file server is an error, while the built-in default server yields to the link. An `sp2p://` link to a loopback host (`localhost`, `127.0.0.1`, `::1`) uses plain http, so local development servers work through the URL scheme; every other `sp2p://` host stays https.
+
+### Fixed
+
+- Fix direct transfers that could fail with "connection reset" under load. When the TCP connection won the race against WebRTC, cancelling the WebRTC attempt mid-message could close the sender's signaling connection, and the receiver then dropped the connection both sides had just chosen. A signaling write that is already in progress now finishes, and one that stalls is abandoned after 10 seconds.
 
 ## [0.9.0] - 2026-12-16
 
