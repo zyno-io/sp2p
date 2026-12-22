@@ -36,4 +36,40 @@ final class LinkRoutingTests: XCTestCase {
         XCTAssertEqual(model.screen, .home)
         XCTAssertNotNil(model.notice)
     }
+
+    func testLinkReplacesAFinishedTransfer() throws {
+        let model = AppModel()
+        model.setScreenForTesting(.transfer(TransferState(kind: .send, status: .done)))
+        model.openLink("https://sp2p.io/r#\(code)")
+        XCTAssertNil(model.notice)
+        guard case .link = model.screen else { return XCTFail("expected the link screen, got \(model.screen)") }
+    }
+
+    func testLinkReplacesAPendingPreview() throws {
+        let model = AppModel()
+        model.openLink("https://sp2p.io/r#\(code)")
+        let other = "abc23xyz-3kTMd92mB1x0Qw7RZeYh5A"
+        model.openLink("https://sp2p.io/r#\(other)", now: .now.addingTimeInterval(10))
+        XCTAssertNil(model.notice)
+        guard case .link = model.screen else { return XCTFail("expected the link screen") }
+    }
+
+    func testLinkRefusedDuringAnActiveTransfer() {
+        let model = AppModel()
+        let active = TransferState(kind: .receive, status: .transferring)
+        model.setScreenForTesting(.transfer(active))
+        model.openLink("https://sp2p.io/r#\(code)")
+        XCTAssertNotNil(model.notice)
+        XCTAssertEqual(model.screen, .transfer(active))
+    }
+
+    func testSameLinkDeliveredTwiceOpensOnce() {
+        let model = AppModel()
+        let t0 = Date()
+        model.openLink("https://sp2p.io/r#\(code)", now: t0)
+        let first = model.screen
+        model.openLink("https://sp2p.io/r#\(code)", now: t0.addingTimeInterval(0.5))
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.screen, first)
+    }
 }
