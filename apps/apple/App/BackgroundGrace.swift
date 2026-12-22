@@ -15,16 +15,28 @@ protocol BackgroundTaskHost: AnyObject {
     func endGrace(_ id: UIBackgroundTaskIdentifier)
 }
 
-extension UIApplication: BackgroundTaskHost {
+extension UIApplication {
     var isInBackground: Bool { applicationState == .background }
-    var graceTimeRemaining: TimeInterval { backgroundTimeRemaining }
+}
+
+/// The live host. It looks up `UIApplication.shared` on every call, never at
+/// construction: the app model is created in the `App` struct's initializer,
+/// before UIKit has created the application object, and `UIApplication.shared`
+/// is nil there (despite its non-optional type). Holding that nil crashed the
+/// first send (TestFlight build 1003).
+@MainActor
+final class LiveBackgroundTaskHost: BackgroundTaskHost {
+    private var app: UIApplication { UIApplication.shared }
+
+    var isInBackground: Bool { app.isInBackground }
+    var graceTimeRemaining: TimeInterval { app.backgroundTimeRemaining }
 
     func beginGrace(name: String, expiration: @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier {
-        beginBackgroundTask(withName: name) { MainActor.assumeIsolated { expiration() } }
+        app.beginBackgroundTask(withName: name) { MainActor.assumeIsolated { expiration() } }
     }
 
     func endGrace(_ id: UIBackgroundTaskIdentifier) {
-        endBackgroundTask(id)
+        app.endBackgroundTask(id)
     }
 }
 
