@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -382,12 +383,18 @@ func (u *Updater) fetchInfo(ctx context.Context) (*Info, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxInfoSize)).Decode(&info); err != nil {
 		return nil, fmt.Errorf("decode update check: %w", err)
 	}
-	if !appcore.IsNewerVersion("0.0.0", info.Version) || info.URL == "" || !validSHA256(info.SHA256) {
+	// The server only offers published, non-prerelease releases: plain X.Y.Z.
+	// Anything else (a "-suffix", path separators) is refused before the
+	// version is used in a file name.
+	if !releaseVersion.MatchString(info.Version) || !appcore.IsNewerVersion("0.0.0", info.Version) || info.URL == "" || !validSHA256(info.SHA256) {
 		return nil, errors.New("update check: malformed response")
 	}
 	info.SHA256 = strings.ToLower(info.SHA256)
 	return &info, nil
 }
+
+// releaseVersion is the only version shape an update may carry.
+var releaseVersion = regexp.MustCompile(`^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$`)
 
 func validSHA256(s string) bool {
 	b, err := hex.DecodeString(s)
@@ -448,6 +455,9 @@ func (u *Updater) fetchAndVerify(ctx context.Context, info *Info) error {
 		ext = ".exe"
 	}
 	final := filepath.Join(dir, "update-"+info.Version+"-"+info.SHA256[:12]+ext)
+	if filepath.Dir(final) != filepath.Clean(dir) {
+		return fmt.Errorf("update: unsafe download name %q", filepath.Base(final))
+	}
 	u.mu.Lock()
 	ready := u.staged // the Ready payload stays until a newer one is verified
 	u.mu.Unlock()

@@ -618,3 +618,28 @@ func TestReusesVerifiedDownloadAfterRestart(t *testing.T) {
 		t.Errorf("redownloaded: %d", f.dls.Load())
 	}
 }
+
+// A server-chosen version becomes part of a file name: anything but plain
+// X.Y.Z (path separators, "..", prerelease suffixes) is refused before any
+// download.
+func TestRefusesUnsafeVersions(t *testing.T) {
+	for _, offered := range []string{
+		"9.9.9-/../../../escape",
+		`9.9.9-\..\..\escape`,
+		"9.9.9-rc.1",
+		"9.9.9/x",
+		"9.9",
+		"09999999999.0.0",
+	} {
+		f := newFixture(t, "x")
+		f.version = offered
+		u := f.updater("1.0.0")
+		_ = u.Tick(t.Context())
+		if f.dls.Load() != 0 || u.Status().Ready != "" {
+			t.Errorf("offered %q: downloaded=%d status=%+v", offered, f.dls.Load(), u.Status())
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(f.dir), "escape")); err == nil {
+			t.Errorf("offered %q: wrote outside the state dir", offered)
+		}
+	}
+}
