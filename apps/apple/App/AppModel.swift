@@ -199,6 +199,7 @@ final class AppModel {
         var t = TransferState(kind: .send, status: .preparing)
         t.name = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) items"
         t.fileCount = Int64(urls.count)
+        t.size = Self.totalSize(urls)
         do {
             let tr = try client.startSend(urls: urls)
             screen = .transfer(t)
@@ -219,6 +220,7 @@ final class AppModel {
         var t = TransferState(kind: .send, status: .preparing)
         t.name = items.count == 1 ? "1 photo or video" : "\(items.count) photos and videos"
         t.fileCount = Int64(items.count)
+        t.copying = true
         let dir: URL
         do {
             dir = try SendStaging.begin()
@@ -264,6 +266,8 @@ final class AppModel {
     private func beginStagedSend(urls: [URL]) {
         guard case .transfer(var t) = screen, t.status == .preparing else { return }
         t.name = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) items"
+        t.copying = false
+        t.size = Self.totalSize(urls)
         do {
             let tr = try client.startSend(urls: urls)
             screen = .transfer(t)
@@ -358,6 +362,20 @@ final class AppModel {
     }
 
     // MARK: Helpers
+
+    /// The size of the picked files, or -1 when it isn't cheap to know (a folder).
+    static func totalSize(_ urls: [URL]) -> Int64 {
+        var total: Int64 = 0
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                v.isRegularFile == true, let size = v.fileSize
+            else { return -1 }
+            total += Int64(size)
+        }
+        return total
+    }
 
     private static var freeSpace: Int64 {
         let v = try? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]

@@ -42,17 +42,12 @@ struct HomeView: View {
                         .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
                         .onSubmit(receive)
                     HStack(spacing: 10) {
-                        PasteButton(payloadType: String.self) { strings in
-                            if let s = strings.first { text = s }
-                        }
-                        .buttonBorderShape(.capsule)
+                        PasteControl { text = $0 }
                         Button("Receive", action: receive)
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.capsule)
+                            .primaryAction()
                             .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
-                        Spacer(minLength: 0)
                     }
-                    .controlSize(.large)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 Text("Received files are saved to SP2P › Received in the Files app.")
                     .font(.footnote).foregroundStyle(.secondary)

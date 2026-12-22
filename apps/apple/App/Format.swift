@@ -33,6 +33,10 @@ enum Format {
         return String(format: v >= 100 ? "%.0f %@" : "%.1f %@", v, units[i])
     }
 
+    static func speed(_ bytesPerSecond: Double) -> String {
+        "\(size(Int64(bytesPerSecond)))/s"
+    }
+
     static func percent(_ done: Int64, _ total: Int64) -> Int {
         guard total > 0 else { return 0 }
         return max(0, min(100, Int(Double(done) / Double(total) * 100)))

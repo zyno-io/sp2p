@@ -2,6 +2,7 @@
 
 import CoreImage.CIFilterBuiltins
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Card chrome: kicker, title and subtitle above arbitrary content.
 struct Card<Content: View>: View {
@@ -122,20 +123,24 @@ struct QRView: View {
 
 /// Full-width card button: filled accent when prominent, tinted otherwise.
 struct FillButtonStyle: ButtonStyle {
+    static let minHeight: CGFloat = 54
+    static let cornerRadius: CGFloat = 14
     var prominent = false
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         let destructive = configuration.role == .destructive
         configuration.label
             .font(.body.weight(.semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
+            .padding(.vertical, 8)
+            // One height for every button, whatever its icon.
+            .frame(maxWidth: .infinity, minHeight: Self.minHeight)
             .foregroundStyle(prominent ? Color.white : (destructive ? Color.red : Color.accentColor))
             .background(
                 prominent ? Color.accentColor : Color(.tertiarySystemFill),
-                in: RoundedRectangle(cornerRadius: 14)
+                in: RoundedRectangle(cornerRadius: Self.cornerRadius)
             )
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
     }
 }
 
@@ -151,5 +156,68 @@ struct ActionRow<Content: View>: View {
 extension View {
     func primaryAction() -> some View {
         self.buttonStyle(FillButtonStyle(prominent: true))
+    }
+}
+
+/// The system paste control, sized like the other buttons. SwiftUI's
+/// `PasteButton` keeps its own size, and a plain button reading the pasteboard
+/// would make iOS ask for permission on every paste.
+struct PasteControl: UIViewRepresentable {
+    var onPaste: (String) -> Void
+
+    func makeCoordinator() -> Target { Target() }
+
+    func makeUIView(context: Context) -> UIPasteControl {
+        let config = UIPasteControl.Configuration()
+        config.displayMode = .iconAndLabel
+        config.cornerStyle = .fixed
+        config.cornerRadius = FillButtonStyle.cornerRadius
+        // The other buttons' gray, as an opaque color: the system ignores taps
+        // on a paste control whose label might not be legible.
+        config.baseBackgroundColor = UIColor {
+            $0.userInterfaceStyle == .dark
+                ? UIColor(red: 0.19, green: 0.19, blue: 0.20, alpha: 1)
+                : UIColor(red: 0.93, green: 0.93, blue: 0.94, alpha: 1)
+        }
+        config.baseForegroundColor = .tintColor
+        let control = UIPasteControl(configuration: config)
+        control.target = context.coordinator
+        return control
+    }
+
+    func updateUIView(_ view: UIPasteControl, context: Context) {
+        context.coordinator.onPaste = onPaste
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIPasteControl, context: Context) -> CGSize? {
+        CGSize(
+            width: proposal.width ?? uiView.intrinsicContentSize.width,
+            height: max(proposal.height ?? 0, FillButtonStyle.minHeight))
+    }
+
+    final class Target: UIResponder {
+        var onPaste: ((String) -> Void)?
+
+        override init() {
+            super.init()
+            pasteConfiguration = UIPasteConfiguration(
+                acceptableTypeIdentifiers: [UTType.url.identifier, UTType.plainText.identifier])
+        }
+
+        override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+            itemProviders.contains { $0.canLoadObject(ofClass: NSString.self) || $0.canLoadObject(ofClass: NSURL.self) }
+        }
+
+        override func paste(itemProviders: [NSItemProvider]) {
+            let deliver: @Sendable (String?) -> Void = { [weak self] s in
+                guard let s else { return }
+                DispatchQueue.main.async { self?.onPaste?(s) }
+            }
+            if let p = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
+                _ = p.loadObject(ofClass: NSString.self) { o, _ in deliver(o as? String) }
+            } else if let p = itemProviders.first(where: { $0.canLoadObject(ofClass: NSURL.self) }) {
+                _ = p.loadObject(ofClass: NSURL.self) { o, _ in deliver((o as? URL)?.absoluteString) }
+            }
+        }
     }
 }
