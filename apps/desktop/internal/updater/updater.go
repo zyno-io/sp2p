@@ -92,7 +92,7 @@ type Config struct {
 	Server   string // default server base URL
 	Version  string // running app version
 	GOOS     string
-	StateDir string // holds update.json and updates/
+	StateDir string // holds updates/
 	Verifier Verifier
 	Applier  Applier
 	// OnChange is called (outside the updater's lock) when Status changes.
@@ -100,22 +100,12 @@ type Config struct {
 
 	// Overrides, mainly for tests; zero values use the defaults above.
 	Client       *http.Client
-	Now          func() time.Time
 	Interval     time.Duration
 	InitialDelay time.Duration
 	MaxSize      int64
 	StopWait     time.Duration // bound for Stop/ApplyReady waits (default 10s)
 	AllowHTTP    bool          // accept http:// download URLs (tests)
 	Env          func(string) string
-}
-
-type cacheFile struct {
-	Server string `json:"server"`
-	// AppVersion is the version that made the check. A different running
-	// version (an update or a reinstall) ignores the cache and checks again.
-	AppVersion string    `json:"appVersion"`
-	CheckedAt  time.Time `json:"checkedAt"`
-	Result     *Info     `json:"result"` // nil: the server had no release for this OS
 }
 
 // Updater is the background update checker. Safe for concurrent use.
@@ -144,9 +134,6 @@ type Updater struct {
 // New returns an Updater. It is disabled (never touches the network) for dev
 // builds, when SP2P_DESKTOP_NO_UPDATE=1, and when the OS is unsupported.
 func New(cfg Config) *Updater {
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
 	if cfg.Interval <= 0 {
 		cfg.Interval = CheckInterval
 	}
@@ -261,7 +248,7 @@ func (u *Updater) nextDelay(err error) time.Duration {
 	return min(d, u.cfg.Interval)
 }
 
-// Tick runs one check: consult the cache or the server, then download and
+// Tick runs one check: ask the server, then download and
 // verify a newer release if there is one. A returned error means "retry with
 // backoff"; verification failures are reported through Status instead.
 func (u *Updater) Tick(ctx context.Context) error {
@@ -290,14 +277,14 @@ func (u *Updater) Tick(ctx context.Context) error {
 		// Not self-updatable (translocated, read-only, ...): still tell the
 		// UI a version exists so the banner can offer the browser download.
 		slog.Debug("updater: cannot self-apply", "reason", err)
-		info, ierr := u.latest(ctx)
+		info, ierr := u.fetchInfo(ctx)
 		if ierr != nil {
 			return ierr
 		}
 		u.setAvailable(info)
 		return nil
 	}
-	info, err := u.latest(ctx)
+	info, err := u.fetchInfo(ctx)
 	if err != nil {
 		return err
 	}
@@ -348,25 +335,9 @@ func (u *Updater) notify(st Status) {
 	}
 }
 
-// latest returns the server's newest release for this OS, using the cache
-// file when it is younger than the check interval (so restarts do not
-// re-check). nil, nil means the server has none.
-func (u *Updater) latest(ctx context.Context) (*Info, error) {
-	c := u.loadCache()
-	if c != nil && c.Server == u.cfg.Server && c.AppVersion == u.cfg.Version {
-		age := u.cfg.Now().Sub(c.CheckedAt)
-		if age >= 0 && age < u.cfg.Interval {
-			return c.Result, nil
-		}
-	}
-	info, err := u.fetchInfo(ctx)
-	if err != nil {
-		return nil, err
-	}
-	u.saveCache(&cacheFile{Server: u.cfg.Server, AppVersion: u.cfg.Version, CheckedAt: u.cfg.Now(), Result: info})
-	return info, nil
-}
-
+// fetchInfo asks the server for its newest release for this OS. nil, nil means
+// the server has none. The answer is not kept across restarts: every launch
+// checks again.
 func (u *Updater) fetchInfo(ctx context.Context) (*Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
@@ -410,41 +381,7 @@ func validSHA256(s string) bool {
 	return err == nil && len(b) == sha256.Size
 }
 
-// ── cache file ───────────────────────────────────────────────────────────
-
-func (u *Updater) cachePath() string  { return filepath.Join(u.cfg.StateDir, "update.json") }
 func (u *Updater) updatesDir() string { return filepath.Join(u.cfg.StateDir, "updates") }
-
-func (u *Updater) loadCache() *cacheFile {
-	data, err := os.ReadFile(u.cachePath())
-	if err != nil {
-		return nil
-	}
-	var c cacheFile
-	if json.Unmarshal(data, &c) != nil {
-		return nil
-	}
-	return &c
-}
-
-func (u *Updater) saveCache(c *cacheFile) {
-	data, err := json.Marshal(c)
-	if err != nil {
-		return
-	}
-	if err := os.MkdirAll(u.cfg.StateDir, 0o700); err != nil {
-		slog.Debug("updater: cache dir", "error", err)
-		return
-	}
-	tmp := u.cachePath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		slog.Debug("updater: write cache", "error", err)
-		return
-	}
-	if err := os.Rename(tmp, u.cachePath()); err != nil {
-		_ = os.Remove(tmp)
-	}
-}
 
 // ── download, verify ─────────────────────────────────────────────────────
 

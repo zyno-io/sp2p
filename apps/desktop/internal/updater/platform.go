@@ -47,7 +47,7 @@ func Platform(goos string) (Verifier, Applier, error) {
 	return nil, nil, fmt.Errorf("updates are not supported on %s", goos)
 }
 
-// StateDir returns the per-user directory for update.json and downloads.
+// StateDir returns the per-user directory for update downloads.
 func StateDir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {

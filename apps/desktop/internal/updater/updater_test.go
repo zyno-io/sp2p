@@ -91,13 +91,12 @@ type fixture struct {
 	dir      string
 	v        *fakeVerifier
 	a        *fakeApplier
-	now      time.Time
 	changes  []Status
 }
 
 func newFixture(t *testing.T, payload string) *fixture {
 	f := &fixture{t: t, payload: []byte(payload), version: "0.2.0", status: 200, dir: t.TempDir(),
-		v: &fakeVerifier{}, a: &fakeApplier{}, now: time.Unix(1_700_000_000, 0)}
+		v: &fakeVerifier{}, a: &fakeApplier{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/desktop/update", func(w http.ResponseWriter, r *http.Request) {
 		f.checks.Add(1)
@@ -129,7 +128,7 @@ func newFixture(t *testing.T, payload string) *fixture {
 func (f *fixture) updater(running string) *Updater {
 	return New(Config{
 		Server: f.srv.URL, Version: running, GOOS: "darwin", StateDir: f.dir,
-		Verifier: f.v, Applier: f.a, AllowHTTP: true, Now: func() time.Time { return f.now },
+		Verifier: f.v, Applier: f.a, AllowHTTP: true,
 		Env:      func(string) string { return "" },
 		OnChange: func(s Status) { f.changes = append(f.changes, s) },
 	})
@@ -170,69 +169,21 @@ func TestApplyOnQuitWithoutRelaunch(t *testing.T) {
 	}
 }
 
-func TestCheckThrottleAcrossRestarts(t *testing.T) {
+// Every launch asks the server, so a release published since the last launch
+// is found right away.
+func TestEveryLaunchChecks(t *testing.T) {
 	f := newFixture(t, "x")
-	f.version = "0.1.0" // nothing newer: no download
+	f.version = "0.1.0" // nothing newer yet
 	if err := f.updater("0.1.0").Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if f.checks.Load() != 1 {
-		t.Fatalf("checks = %d", f.checks.Load())
-	}
-	// "Restart" 5 hours later: a new Updater reads the cache file.
-	f.now = f.now.Add(5 * time.Hour)
-	_ = f.updater("0.1.0").Tick(t.Context())
-	if f.checks.Load() != 1 {
-		t.Errorf("re-checked within 6h: %d", f.checks.Load())
-	}
-	f.now = f.now.Add(2 * time.Hour)
-	_ = f.updater("0.1.0").Tick(t.Context())
-	if f.checks.Load() != 2 {
-		t.Errorf("did not re-check after 6h: %d", f.checks.Load())
-	}
-}
-
-func TestCachedResultStillDownloadsAfterRestart(t *testing.T) {
-	f := newFixture(t, "x")
-	f.v.err = errors.New("boom") // first run: not ready
-	_ = f.updater("0.1.0").Tick(t.Context())
-	f.v.err = nil
-	u := f.updater("0.1.0")
-	f.now = f.now.Add(time.Hour)
+	f.version = "0.2.0"
+	u := f.updater("0.1.0") // relaunch
 	if err := u.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if f.checks.Load() != 1 {
-		t.Errorf("checks = %d, want 1 (cached)", f.checks.Load())
-	}
-	if u.Status().Ready != "0.2.0" {
-		t.Errorf("status %+v", u.Status())
-	}
-}
-
-func TestServerChangeInvalidatesCache(t *testing.T) {
-	f := newFixture(t, "x")
-	f.version = "0.1.0"
-	_ = f.updater("0.1.0").Tick(t.Context())
-	other := f.updater("0.1.0")
-	other.cfg.Server = f.srv.URL + "/" // different string, same host
-	_ = other.Tick(t.Context())
-	if f.checks.Load() != 2 {
-		t.Errorf("checks = %d, want 2", f.checks.Load())
-	}
-}
-
-// An updated or reinstalled app must not reuse the result its predecessor
-// cached, or it would not see a release published since then for 6 hours.
-func TestAppVersionChangeInvalidatesCache(t *testing.T) {
-	f := newFixture(t, "x")
-	f.version = "0.1.2"
-	_ = f.updater("0.1.2").Tick(t.Context())
-	f.version = "0.1.3"
-	u := f.updater("0.1.3")
-	_ = u.Tick(t.Context())
-	if f.checks.Load() != 2 {
-		t.Errorf("checks = %d, want 2", f.checks.Load())
+	if f.checks.Load() != 2 || u.Status().Ready != "0.2.0" {
+		t.Errorf("checks = %d, status %+v", f.checks.Load(), u.Status())
 	}
 }
 
@@ -275,7 +226,6 @@ func TestDoesNotReplacePendingWithOlder(t *testing.T) {
 	u := f.updater("0.1.0")
 	_ = u.Tick(t.Context())
 	f.version = "0.2.0"
-	f.now = f.now.Add(7 * time.Hour)
 	_ = u.Tick(t.Context())
 	if u.Status().Ready != "0.3.0" {
 		t.Errorf("status %+v", u.Status())
@@ -287,7 +237,6 @@ func TestNewerSupersedesPendingAndKeepsOneFile(t *testing.T) {
 	u := f.updater("0.1.0")
 	_ = u.Tick(t.Context())
 	f.payload, f.version = []byte("two"), "0.3.0"
-	f.now = f.now.Add(7 * time.Hour)
 	if err := u.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +271,6 @@ func TestChecksumMismatchRejected(t *testing.T) {
 		t.Error("applied a rejected update")
 	}
 	// The same bad version is not retried in this process.
-	f.now = f.now.Add(7 * time.Hour)
 	_ = u.Tick(t.Context())
 	if f.dls.Load() != 1 {
 		t.Errorf("downloads = %d, want 1", f.dls.Load())
@@ -440,7 +388,6 @@ func TestApplyWaitsForInFlightStaging(t *testing.T) {
 	}
 	// A newer release starts staging; ApplyReady must not run until it ends.
 	f.payload, f.version = []byte("two"), "0.3.0"
-	f.now = f.now.Add(7 * time.Hour)
 	bv.block.Store(true)
 	tickDone := make(chan struct{})
 	go func() { _ = u.Tick(t.Context()); close(tickDone) }()
@@ -461,7 +408,6 @@ func TestApplyWaitsForInFlightStaging(t *testing.T) {
 	}
 	// After applying, a tick never stages again.
 	f.version = "0.4.0"
-	f.now = f.now.Add(7 * time.Hour)
 	before := f.dls.Load()
 	_ = u.Tick(t.Context())
 	if f.dls.Load() != before {
@@ -525,7 +471,6 @@ func TestKeepsReadyPayloadUntilNewerVerified(t *testing.T) {
 	// A newer release fails verification: the old Ready payload survives.
 	f.payload, f.version = []byte("two"), "0.3.0"
 	f.v.err = errors.New("bad")
-	f.now = f.now.Add(7 * time.Hour)
 	_ = u.Tick(t.Context())
 	if _, err := os.Stat(ready); err != nil {
 		t.Errorf("Ready payload destroyed by a failed newer check: %v", err)
@@ -541,7 +486,6 @@ func TestKeepsReadyPayloadUntilNewerVerified(t *testing.T) {
 	u.mu.Lock()
 	u.failed = ""
 	u.mu.Unlock()
-	f.now = f.now.Add(7 * time.Hour)
 	_ = u.Tick(t.Context())
 	if u.Status().Ready != "0.3.0" {
 		t.Fatalf("status %+v", u.Status())
@@ -620,9 +564,6 @@ func TestNoReleaseAnd5xx(t *testing.T) {
 	f2.status = 500
 	if err := f2.updater("0.1.0").Tick(t.Context()); err == nil {
 		t.Error("500 should be retried with backoff")
-	}
-	if _, err := os.Stat(filepath.Join(f2.dir, "update.json")); err == nil {
-		t.Error("failed check was cached")
 	}
 }
 
