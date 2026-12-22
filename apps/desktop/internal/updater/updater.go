@@ -110,9 +110,12 @@ type Config struct {
 }
 
 type cacheFile struct {
-	Server    string    `json:"server"`
-	CheckedAt time.Time `json:"checkedAt"`
-	Result    *Info     `json:"result"` // nil: the server had no release for this OS
+	Server string `json:"server"`
+	// AppVersion is the version that made the check. A different running
+	// version (an update or a reinstall) ignores the cache and checks again.
+	AppVersion string    `json:"appVersion"`
+	CheckedAt  time.Time `json:"checkedAt"`
+	Result     *Info     `json:"result"` // nil: the server had no release for this OS
 }
 
 // Updater is the background update checker. Safe for concurrent use.
@@ -299,6 +302,12 @@ func (u *Updater) Tick(ctx context.Context) error {
 		return err
 	}
 	if !u.setAvailable(info) {
+		u.mu.Lock()
+		ready := u.status.Ready
+		u.mu.Unlock()
+		if ready == "" {
+			u.cleanDir(u.updatesDir()) // installers left from older versions
+		}
 		return nil
 	}
 
@@ -344,7 +353,7 @@ func (u *Updater) notify(st Status) {
 // re-check). nil, nil means the server has none.
 func (u *Updater) latest(ctx context.Context) (*Info, error) {
 	c := u.loadCache()
-	if c != nil && c.Server == u.cfg.Server {
+	if c != nil && c.Server == u.cfg.Server && c.AppVersion == u.cfg.Version {
 		age := u.cfg.Now().Sub(c.CheckedAt)
 		if age >= 0 && age < u.cfg.Interval {
 			return c.Result, nil
@@ -354,7 +363,7 @@ func (u *Updater) latest(ctx context.Context) (*Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	u.saveCache(&cacheFile{Server: u.cfg.Server, CheckedAt: u.cfg.Now(), Result: info})
+	u.saveCache(&cacheFile{Server: u.cfg.Server, AppVersion: u.cfg.Version, CheckedAt: u.cfg.Now(), Result: info})
 	return info, nil
 }
 
