@@ -1063,8 +1063,11 @@ function setupAppOpen(card: Element, code: string, tooLarge: boolean): void {
   else if (platform === "android" && cfg.androidPackage) badge(".store-badge-play", playStoreURL(cfg.androidPackage));
   else if (platform === "desktop" && desktopAsset) badge(".store-badge-desktop", `/dl/${desktopAsset}`);
   else haveStoreLink = false;
+  // No public app for this platform (no store listing, no published desktop
+  // release): say nothing about apps at all.
+  if (!haveStoreLink) return;
 
-  if (tooLarge && haveStoreLink) {
+  if (tooLarge) {
     wrap.querySelector(".app-get")!.classList.remove("hidden");
     wrap.classList.add("app-open-promoted");
   }
