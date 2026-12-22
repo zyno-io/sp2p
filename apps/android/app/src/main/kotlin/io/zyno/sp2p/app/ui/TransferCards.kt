@@ -54,8 +54,14 @@ fun TransferCard(t: TransferUi, clock: Clock, actions: Actions) {
     val meta = describe(t.size, t.isFolder, t.fileCount)
     when (t.status) {
         Status.Preparing, Status.Connecting, Status.Transferring -> SectionCard {
-            CardHeader(kicker, t.name.ifEmpty { "Connecting…" }, meta)
-            StepList(t, clock.animate)
+            if (t.status == Status.Preparing && !t.started) {
+                // Opening the picked files, which a cloud provider may have to download first.
+                CardHeader(kicker, "Preparing ${plural(t.fileCount, "item", "items")}…")
+                LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = MaterialTheme.colorScheme.surfaceVariant)
+            } else {
+                CardHeader(kicker, t.name.ifEmpty { "Connecting…" }, meta)
+                StepList(t, clock.animate)
+            }
             if (t.status == Status.Transferring) TransferProgress(t)
             ButtonRow { PlainButton("Cancel", actions::cancel) }
         }
@@ -89,7 +95,7 @@ fun TransferCard(t: TransferUi, clock: Clock, actions: Actions) {
             CardHeader(kicker, t.name.ifEmpty { if (send) "Send" else "Receive" }, meta)
             if (t.status == Status.Failed) {
                 ErrorBlock(t.errorMessage, t.errorDetail)
-                StepList(t, clock.animate)
+                if (t.started) StepList(t, clock.animate)
             } else {
                 StatusText("Cancelled.")
             }

@@ -227,10 +227,13 @@ fun TransferProgress(t: TransferUi) {
                     "$pct%",
                     style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = TABULAR),
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.alignByBaseline(),
+                    modifier = Modifier.weight(1f).alignByBaseline(),
                 )
                 t.secondsLeft?.let {
-                    Text("${formatDuration(it * 1000)} left", style = small, color = dim, modifier = Modifier.alignByBaseline())
+                    Text(
+                        "${formatDuration(it * 1000)} left", style = small, color = dim,
+                        maxLines = 1, softWrap = false, modifier = Modifier.alignByBaseline(),
+                    )
                 }
             }
             LinearProgressIndicator(
@@ -249,9 +252,13 @@ fun TransferProgress(t: TransferUi) {
                 if (total > 0) "${formatSize(t.done)} of ${formatSize(total)}" else formatSize(t.done),
                 style = small,
                 color = dim,
+                // The speed is measured first; with large fonts this side wraps instead.
+                modifier = Modifier.weight(1f),
             )
             val speed = t.rate.bytesPerSecond
-            if (speed != null && !t.isFinishing) Text(formatSpeed(speed), style = small, color = dim)
+            if (speed != null && !t.isFinishing) {
+                Text(formatSpeed(speed), style = small, color = dim, maxLines = 1, softWrap = false)
+            }
         }
     }
 }

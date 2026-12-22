@@ -96,6 +96,8 @@ data class TransferUi(
     val durationMs: Long = 0,
     val errorMessage: String = "",
     val errorDetail: String = "",
+    /** False while files are still being opened or created, before the core has done anything. */
+    val started: Boolean = true,
     /** The stage in progress; earlier ones are done. */
     val step: Step = Step.Server,
     /** Each connection method's latest state ("trying", "connected", "failed", "skipped"). */

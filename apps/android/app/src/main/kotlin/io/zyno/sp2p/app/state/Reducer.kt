@@ -12,7 +12,7 @@ import io.zyno.sp2p.core.Sp2pEvent
 fun TransferUi.reduce(e: Sp2pEvent, nowMs: Long): TransferUi {
     if (status == Status.Done || status == Status.Failed || status == Status.Cancelled) return this
     return when (e) {
-        is Sp2pEvent.Phase -> enter(e.phase)
+        is Sp2pEvent.Phase -> copy(started = true).enter(e.phase)
         is Sp2pEvent.UpdateAvailable -> this
         is Sp2pEvent.LinkReady -> copy(
             shareUrl = e.shareUrl,

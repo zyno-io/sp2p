@@ -147,4 +147,10 @@ class ReducerTest {
         assertEquals(1_000.0, t.rate.bytesPerSecond!!, 0.01)
         assertEquals(3L, t.secondsLeft)
     }
+
+    @Test
+    fun theFirstPhaseMeansTheCoreHasStarted() {
+        val t = send().copy(started = false)
+        assertTrue(t.reduce(Sp2pEvent.Phase("connecting")).started)
+    }
 }

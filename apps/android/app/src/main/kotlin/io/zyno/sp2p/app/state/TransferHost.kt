@@ -109,6 +109,7 @@ class TransferHost(
                 TransferUi(
                     kind = Kind.Receive, status = Status.Connecting, name = spec?.name.orEmpty(),
                     size = spec?.size ?: -1, isFolder = spec?.isFolder ?: false, fileCount = spec?.fileCount ?: 0,
+                    started = false,
                 ),
             )
         }
@@ -164,7 +165,7 @@ class TransferHost(
         if (uris.isEmpty()) return
         val my = synchronized(lock) {
             if (busy) return
-            begin(TransferUi(kind = Kind.Send, status = Status.Preparing, fileCount = uris.size.toLong()))
+            begin(TransferUi(kind = Kind.Send, status = Status.Preparing, fileCount = uris.size.toLong(), started = false))
         }
         startJob = scope.launch(Dispatchers.IO) {
             val resolver = app.contentResolver
@@ -176,6 +177,7 @@ class TransferHost(
                 _state.update { cur ->
                     if (gen != my) cur
                     else cur?.copy(
+                        started = true,
                         name = if (entries.size == 1) entries[0].name else "${entries.size} files",
                         size = entries.sumOf { it.size },
                         isFolder = entries.size > 1,
