@@ -6,6 +6,12 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-22
+
+### Added
+
+- Add a `GET /api/desktop/update?os=darwin|windows` server endpoint that returns the latest published desktop release (version, download URL and SHA-256) for the desktop app's update check. The server caches GitHub's release data, so clients never call the GitHub API directly.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added
