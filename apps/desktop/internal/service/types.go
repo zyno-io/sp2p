@@ -140,16 +140,27 @@ type TransferState struct {
 type StateEvent struct {
 	Rev int64 `json:"rev"`
 	// UpdateAvailable is the new highest known app version (see Snapshot).
-	UpdateAvailable string         `json:"updateAvailable"`
-	Link            *LinkState     `json:"link"`
-	Transfer        *TransferState `json:"transfer"`
-	Removed         string         `json:"removed"`
+	UpdateAvailable string `json:"updateAvailable"`
+	// UpdateStatus is true on events that carry the whole update status
+	// (UpdateAvailable, UpdateReady and UpdateError together); false events
+	// leave the previous values alone.
+	UpdateStatus bool `json:"updateStatus"`
+	// UpdateReady is a version downloaded and verified, waiting for a restart.
+	UpdateReady string `json:"updateReady"`
+	// UpdateError is set when the newest version could not be installed
+	// automatically; the banner then offers the browser download.
+	UpdateError string         `json:"updateError"`
+	Link        *LinkState     `json:"link"`
+	Transfer    *TransferState `json:"transfer"`
+	Removed     string         `json:"removed"`
 }
 
 // Snapshot is the whole state at Rev.
 type Snapshot struct {
 	Rev             int64           `json:"rev"`
-	UpdateAvailable string          `json:"updateAvailable"` // highest version a default-server transfer reported, or ""
+	UpdateAvailable string          `json:"updateAvailable"` // highest version the updater or a default-server transfer reported, or ""
+	UpdateReady     string          `json:"updateReady"`     // version ready to install on restart, or ""
+	UpdateError     string          `json:"updateError"`     // why the update needs a manual download, or ""
 	Links           []LinkState     `json:"links"`
 	Transfers       []TransferState `json:"transfers"`
 }

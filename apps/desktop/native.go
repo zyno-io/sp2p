@@ -10,6 +10,7 @@ import (
 
 	"github.com/zyno-io/sp2p/apps/desktop/internal/platform"
 	"github.com/zyno-io/sp2p/apps/desktop/internal/service"
+	"github.com/zyno-io/sp2p/apps/desktop/internal/updater"
 )
 
 // Native is bound to JavaScript next to the service's UI facade. Everything
@@ -22,6 +23,7 @@ import (
 type Native struct {
 	app *application.App
 	svc *service.Service
+	upd *updater.Updater
 }
 
 func (n *Native) window() application.Window {
@@ -128,4 +130,19 @@ func (n *Native) OpenUpdate() {
 	if u := updateURL(n.svc.DefaultServer(), runtime.GOOS); u != "" {
 		_ = n.app.Browser.OpenURL(u)
 	}
+}
+
+// RestartToUpdate quits and relaunches into the update the updater has staged.
+// It returns "ok" (the app is quitting; OnShutdown applies the update),
+// "busy" (a transfer or share link is live) or "unavailable" (nothing ready).
+func (n *Native) RestartToUpdate() string {
+	if n.upd == nil || !n.upd.Ready() {
+		return "unavailable"
+	}
+	if n.svc.Busy() {
+		return "busy"
+	}
+	n.upd.RequestRelaunch()
+	n.app.Quit()
+	return "ok"
 }

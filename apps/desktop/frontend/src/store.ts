@@ -17,10 +17,20 @@ export class Store {
   // Highest app version a default-server transfer reported, with the rev it
   // arrived at (a snapshot older than that rev must not clear it).
   update = "";
+  // The updater's state: a verified version waiting for a restart, and a
+  // message when the newest version needs a manual download.
+  updateReady = "";
+  updateError = "";
   private updateRev = 0;
 
   applyEvent(ev: StateEvent): void {
-    if (ev.updateAvailable && ev.rev > this.updateRev) {
+    if (ev.updateStatus && ev.rev > this.updateRev) {
+      // The whole update status, including clears.
+      this.update = ev.updateAvailable;
+      this.updateReady = ev.updateReady;
+      this.updateError = ev.updateError;
+      this.updateRev = ev.rev;
+    } else if (ev.updateAvailable && ev.rev > this.updateRev) {
       this.update = ev.updateAvailable;
       this.updateRev = ev.rev;
     }
@@ -32,6 +42,8 @@ export class Store {
   applySnapshot(snap: Snapshot): void {
     if (snap.rev >= this.updateRev) {
       this.update = snap.updateAvailable;
+      this.updateReady = snap.updateReady;
+      this.updateError = snap.updateError;
       this.updateRev = snap.rev;
     }
     const seen = new Set<string>();
@@ -50,6 +62,15 @@ export class Store {
     for (const [id, t] of this.transfers) {
       if (!seen.has(id) && t.rev <= snap.rev) this.remove(id, snap.rev);
     }
+  }
+
+  // busy is true while a transfer or share link is live; restarting then
+  // would cancel it.
+  busy(): boolean {
+    for (const t of this.transfers.values()) {
+      if (t.status !== "done" && t.status !== "failed" && t.status !== "cancelled") return true;
+    }
+    return false;
   }
 
   // items returns the visible cards, newest first. Accepted links are hidden

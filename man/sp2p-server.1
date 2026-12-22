@@ -13,6 +13,12 @@ clients.
 It serves the web UI, handles WebSocket signaling, and optionally provides
 TURN relay and TLS termination.
 .PP
+It also answers
+.B GET /api/desktop/update?os=darwin|windows
+for the desktop app: the newest published desktop release's version, installer URL and SHA-256,
+from the release list it already polls (a request never calls the GitHub API).
+Responses are cacheable for five minutes.
+.PP
 The signaling service cannot decrypt content between trusted clients.
 A compromised host serving browser JavaScript or bootstrap scripts can replace
 client code; use independently trusted CLI installations for that threat model.

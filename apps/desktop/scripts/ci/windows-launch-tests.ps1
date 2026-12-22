@@ -207,6 +207,7 @@ if ((Get-ProcCount) -gt 0) { Fail 'sp2p-desktop is already running; refusing to 
 # the User-env fallback is recorded as an S1 finding if it is ever needed).
 $env:SP2P_SERVER = $ServerUrl
 $env:SP2P_DESKTOP_TEST_REPORT = $report
+$env:SP2P_DESKTOP_NO_UPDATE = '1' # the in-app updater must not run in tests
 
 try {
     Write-Host '== a. cold launch, idle'
@@ -234,6 +235,7 @@ try {
         Stop-App
         [Environment]::SetEnvironmentVariable('SP2P_SERVER', $ServerUrl, 'User')
         [Environment]::SetEnvironmentVariable('SP2P_DESKTOP_TEST_REPORT', $report, 'User')
+        [Environment]::SetEnvironmentVariable('SP2P_DESKTOP_NO_UPDATE', '1', 'User')
         $script:userEnvSet = $true
         Send-SettingChange
         Reset-Report
@@ -327,6 +329,7 @@ try {
     if ($script:userEnvSet) {
         [Environment]::SetEnvironmentVariable('SP2P_SERVER', $null, 'User')
         [Environment]::SetEnvironmentVariable('SP2P_DESKTOP_TEST_REPORT', $null, 'User')
+        [Environment]::SetEnvironmentVariable('SP2P_DESKTOP_NO_UPDATE', $null, 'User')
     }
     if ($env:GITHUB_STEP_SUMMARY) {
         $lines = @('### Windows launch tests', '')

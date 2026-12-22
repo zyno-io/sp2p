@@ -65,6 +65,15 @@ export function PickFolderAndSend(): $CancellablePromise<void> {
 }
 
 /**
+ * RestartToUpdate quits and relaunches into the update the updater has staged.
+ * It returns "ok" (the app is quitting; OnShutdown applies the update),
+ * "busy" (a transfer or share link is live) or "unavailable" (nothing ready).
+ */
+export function RestartToUpdate(): $CancellablePromise<string> {
+    return $Call.ByID(118015048);
+}
+
+/**
  * Reveal shows a finished receive in Finder or Explorer.
  */
 export function Reveal(transferID: string): $CancellablePromise<void> {

@@ -89,9 +89,19 @@ export interface Snapshot {
     "rev": number;
 
     /**
-     * highest version a default-server transfer reported, or ""
+     * highest version the updater or a default-server transfer reported, or ""
      */
     "updateAvailable": string;
+
+    /**
+     * version ready to install on restart, or ""
+     */
+    "updateReady": string;
+
+    /**
+     * why the update needs a manual download, or ""
+     */
+    "updateError": string;
     "links": LinkState[] | null;
     "transfers": TransferState[] | null;
 }
@@ -107,6 +117,24 @@ export interface StateEvent {
      * UpdateAvailable is the new highest known app version (see Snapshot).
      */
     "updateAvailable": string;
+
+    /**
+     * UpdateStatus is true on events that carry the whole update status
+     * (UpdateAvailable, UpdateReady and UpdateError together); false events
+     * leave the previous values alone.
+     */
+    "updateStatus": boolean;
+
+    /**
+     * UpdateReady is a version downloaded and verified, waiting for a restart.
+     */
+    "updateReady": string;
+
+    /**
+     * UpdateError is set when the newest version could not be installed
+     * automatically; the banner then offers the browser download.
+     */
+    "updateError": string;
     "link": LinkState | null;
     "transfer": TransferState | null;
     "removed": string;

@@ -368,6 +368,7 @@ jobs:
           fi
           launchctl unsetenv SP2P_SERVER || true
           launchctl unsetenv SP2P_DESKTOP_TEST_REPORT || true
+          launchctl unsetenv SP2P_DESKTOP_NO_UPDATE || true
 
   windows:
     runs-on: windows-latest
@@ -431,6 +432,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The updater's Authenticode pin against a real Signal24-signed binary
+      # (the published CLI, same Trusted Signing profile as the installer).
+      - name: Updater signature pin (real Authenticode)
+        working-directory: apps/desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'signed-cli'
+          gh release download v0.10.0 -R zyno-io/sp2p -p 'sp2p_windows_amd64.zip' -D $dir --clobber
+          Expand-Archive -Path (Join-Path $dir 'sp2p_windows_amd64.zip') -DestinationPath $dir -Force
+          $env:SP2P_UPDATER_SIGNED_EXE = (Get-ChildItem -Path $dir -Filter 'sp2p.exe' -Recurse | Select-Object -First 1).FullName
+          go test -count=1 -run TestRealAuthenticodePin -v ./internal/updater/
       - name: go vet and go test
         working-directory: apps/desktop
         run: |

@@ -58,6 +58,7 @@ type Server struct {
 	sessions        *SessionManager
 	limiter         *RateLimiter
 	fileInfoLimiter *RateLimiter
+	desktopLimiter  *RateLimiter
 	stats           *StatsTracker
 	releases        *ReleaseResolver
 	http            *http.Server
@@ -182,6 +183,12 @@ func New(cfg Config) (*Server, error) {
 	fileInfoLimiter.TrustedProxies = proxies
 	mux.Handle("/api/file-info/", fileInfoLimiter.Middleware(fileInfoHandler))
 
+	// Desktop app update check (cached release data, never calls GitHub).
+	desktopUpdateLimiter := NewRateLimiter(60, time.Minute)
+	desktopUpdateLimiter.TrustProxy = cfg.TrustProxy
+	desktopUpdateLimiter.TrustedProxies = proxies
+	mux.Handle("/api/desktop/update", desktopUpdateLimiter.Middleware(NewDesktopUpdateHandler(resolver)))
+
 	// Health check.
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -258,6 +265,7 @@ func New(cfg Config) (*Server, error) {
 		signalHandler:   signalHandler,
 		limiter:         wsLimiter,
 		fileInfoLimiter: fileInfoLimiter,
+		desktopLimiter:  desktopUpdateLimiter,
 		stats:           stats,
 		releases:        resolver,
 		http: &http.Server{
@@ -322,6 +330,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.sessions.Stop()
 	s.limiter.Stop()
 	s.fileInfoLimiter.Stop()
+	s.desktopLimiter.Stop()
 	s.stats.Stop()
 	if s.releases != nil {
 		s.releases.Stop()

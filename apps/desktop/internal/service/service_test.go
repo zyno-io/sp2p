@@ -729,3 +729,41 @@ func TestKeepAwakeFailureFromConnecting(t *testing.T) {
 	h.waitTransfer(tid, StatusFailed)
 	wantCalls(t, calls(), true, false)
 }
+
+func TestUpdaterStatusInSnapshotAndEvents(t *testing.T) {
+	h := newHarness(t)
+	h.s.SetUpdateState("1.4.0", "", "")
+	h.s.SetUpdateState("1.4.0", "1.4.0", "")
+	snap := h.s.snapshot()
+	if snap.UpdateAvailable != "1.4.0" || snap.UpdateReady != "1.4.0" || snap.UpdateError != "" {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	// A lower version never lowers the known highest one.
+	h.s.SetUpdateState("1.3.0", "", "The update could not be verified.")
+	snap = h.s.snapshot()
+	if snap.UpdateAvailable != "1.4.0" || snap.UpdateReady != "" || snap.UpdateError == "" {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	var full int
+	for _, ev := range h.eventsCopy() {
+		if ev.UpdateStatus {
+			full++
+		}
+	}
+	if full != 3 {
+		t.Fatalf("status events = %d, want 3", full)
+	}
+}
+
+func TestBusyWhileATransferIsActive(t *testing.T) {
+	h := newHarness(t)
+	if h.s.Busy() {
+		t.Fatal("idle service is busy")
+	}
+	h.s.SendPaths([]string{"/x/a"}, SrcDrop)
+	if !h.s.Busy() {
+		t.Fatal("a live share link is not busy")
+	}
+	h.core.lastHandle().ls.OnError("network", "gone", "")
+	h.eventually("send finished", func() bool { return !h.s.Busy() })
+}

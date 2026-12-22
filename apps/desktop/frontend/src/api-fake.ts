@@ -97,9 +97,31 @@ const recvBase = {
   fileCount: 48,
 };
 
-const states: Record<string, Omit<Snapshot, "updateAvailable">> = {
+type FakeUpdate = Pick<Snapshot, "updateAvailable" | "updateReady" | "updateError">;
+const noUpdate: FakeUpdate = { updateAvailable: "", updateReady: "", updateError: "" };
+
+// The updater's status per state; every other state shows no update.
+const updates: Record<string, FakeUpdate> = {
+  "17-update-available": { ...noUpdate, updateAvailable: "1.4.0" },
+  "18-update-ready": { ...noUpdate, updateAvailable: "1.4.0", updateReady: "1.4.0" },
+  "19-update-ready-busy": { ...noUpdate, updateAvailable: "1.4.0", updateReady: "1.4.0" },
+  "20-update-failed": {
+    ...noUpdate,
+    updateAvailable: "1.4.0",
+    updateError: "The update could not be verified.",
+  },
+};
+
+const states: Record<string, Omit<Snapshot, keyof FakeUpdate>> = {
   "01-idle": { rev: 1, links: [], transfers: [] },
   "17-update-available": { rev: 1, links: [], transfers: [] },
+  "18-update-ready": { rev: 1, links: [], transfers: [] },
+  "19-update-ready-busy": {
+    rev: 5,
+    links: [],
+    transfers: [transfer({ ...sendBase, status: "waiting", shareUrl: SHARE_URL })],
+  },
+  "20-update-failed": { rev: 1, links: [], transfers: [] },
   "02-send-waiting": {
     rev: 5,
     links: [],
@@ -288,7 +310,7 @@ export function createFakeApi(params: URLSearchParams): Api {
     appInfo: () => Promise.resolve({ ...info, platform }),
     snapshot: () =>
       Promise.resolve({
-        updateAvailable: state === "17-update-available" ? "1.4.0" : "",
+        ...(updates[state] ?? noUpdate),
         ...(states[state] ?? states["01-idle"]),
       }),
     onState: () => () => {},
@@ -307,5 +329,6 @@ export function createFakeApi(params: URLSearchParams): Api {
     copyLink: noop,
     reveal: noop,
     openUpdate: noop,
+    restartToUpdate: () => Promise.resolve("ok"),
   };
 }
