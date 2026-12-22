@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import Observation
+import OSLog
 import PhotosUI
 import SP2PKit
 import SwiftUI
@@ -75,14 +76,35 @@ final class AppModel {
 
     // MARK: Opening a link
 
-    func openLink(_ input: String) {
+    private static let linkLog = Logger(subsystem: "io.zyno.sp2p", category: "links")
+    /// The last link opened and when, so one link delivered twice (as a URL
+    /// and as a Universal Link activity) opens once.
+    private var lastLink: (input: String, at: Date)?
+
+    func openLink(_ input: String, now: Date = .now) {
         guard !isFake else { return }
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if case .home = screen {} else {
-            notice = "Finish or cancel the current transfer first."
+        // Never log the link itself: its fragment is the transfer code.
+        let scheme = URL(string: trimmed)?.scheme ?? "?"
+        if let last = lastLink, last.input == trimmed, now.timeIntervalSince(last.at) < 3 {
+            Self.linkLog.debug("duplicate \(scheme, privacy: .public) link ignored")
             return
         }
+        lastLink = (trimmed, now)
+        switch screen {
+        case .home:
+            break
+        case .transfer(let t) where t.isActive:
+            Self.linkLog.info("\(scheme, privacy: .public) link refused: transfer active")
+            notice = "Finish or cancel the current transfer first."
+            return
+        case .link, .transfer:
+            // A preview not yet accepted, or a finished transfer: the new
+            // link replaces it.
+            dismiss()
+        }
+        Self.linkLog.info("opening \(scheme, privacy: .public) link")
         notice = nil
         let parsed: SP2PLink
         do {
@@ -287,6 +309,11 @@ final class AppModel {
         f(&t)
         screen = .transfer(t)
     }
+
+    #if DEBUG
+    /// Tests only: puts the model on a given screen.
+    func setScreenForTesting(_ s: Screen) { screen = s }
+    #endif
 
     /// Leaves a finished or failed screen (and abandons a running transfer).
     func dismiss() {
