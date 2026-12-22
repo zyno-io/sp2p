@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,8 +68,15 @@ type Applier interface {
 	// opening the download in the browser.
 	CanApply() error
 	Apply(staged string, relaunch bool) error
+	// RelaunchCurrent starts the currently installed app again once this
+	// process has exited. It is the fallback when Apply fails during a
+	// requested restart.
+	RelaunchCurrent() error
 	// Discard removes a staged payload that will not be applied.
 	Discard(staged string)
+	// Cleanup removes leftovers of earlier runs. It runs once at startup,
+	// before the check loop, and never while an update is being staged.
+	Cleanup()
 }
 
 // Status is what the UI shows.
@@ -95,7 +103,8 @@ type Config struct {
 	Interval     time.Duration
 	InitialDelay time.Duration
 	MaxSize      int64
-	AllowHTTP    bool // accept http:// download URLs (tests)
+	StopWait     time.Duration // bound for Stop/ApplyReady waits (default 10s)
+	AllowHTTP    bool          // accept http:// download URLs (tests)
 	Env          func(string) string
 }
 
@@ -116,9 +125,16 @@ type Updater struct {
 	failed   string // version that failed verification in this process
 	failures int
 	relaunch bool
-	stopCh   chan struct{}
-	stopOnce sync.Once
 	applied  bool
+
+	// op serializes the fetch/verify/stage sequence and ApplyReady: a
+	// one-slot semaphore so ApplyReady can give up after a bounded wait.
+	op       chan struct{}
+	ctx      context.Context // cancelled by Stop
+	cancel   context.CancelFunc
+	lifeMu   sync.Mutex // guards Start vs Stop around wg
+	wg       sync.WaitGroup
+	stopOnce sync.Once
 }
 
 // New returns an Updater. It is disabled (never touches the network) for dev
@@ -142,7 +158,11 @@ func New(cfg Config) *Updater {
 	if cfg.Env == nil {
 		cfg.Env = os.Getenv
 	}
-	u := &Updater{cfg: cfg, stopCh: make(chan struct{})}
+	if cfg.StopWait <= 0 {
+		cfg.StopWait = 10 * time.Second
+	}
+	u := &Updater{cfg: cfg, op: make(chan struct{}, 1)}
+	u.ctx, u.cancel = context.WithCancel(context.Background())
 	switch {
 	case cfg.Env(EnvDisable) == "1":
 		u.disabled = true
@@ -173,37 +193,54 @@ func (u *Updater) Ready() bool {
 	return u.status.Ready != ""
 }
 
-// Start runs the check loop in the background until Stop.
+// Start removes leftovers of earlier runs, then runs the check loop in the
+// background until Stop.
 func (u *Updater) Start() {
 	if u.disabled {
 		return
 	}
-	go u.loop()
+	u.lifeMu.Lock()
+	defer u.lifeMu.Unlock()
+	if u.ctx.Err() != nil {
+		return
+	}
+	u.cfg.Applier.Cleanup() // before the loop: nothing is being staged yet
+	u.wg.Add(1)
+	go func() {
+		defer u.wg.Done()
+		u.loop()
+	}()
 }
 
-// Stop ends the background loop. Safe to call more than once.
-func (u *Updater) Stop() { u.stopOnce.Do(func() { close(u.stopCh) }) }
+// Stop cancels any in-flight check and waits (bounded) for the loop to exit.
+// Safe to call more than once.
+func (u *Updater) Stop() {
+	u.lifeMu.Lock()
+	u.stopOnce.Do(u.cancel)
+	u.lifeMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		u.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(u.cfg.StopWait):
+		slog.Warn("updater: loop did not stop in time")
+	}
+}
 
 func (u *Updater) loop() {
 	delay := u.cfg.InitialDelay
 	for {
 		t := time.NewTimer(delay)
 		select {
-		case <-u.stopCh:
+		case <-u.ctx.Done():
 			t.Stop()
 			return
 		case <-t.C:
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		go func() {
-			select {
-			case <-u.stopCh:
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
-		err := u.Tick(ctx)
-		cancel()
+		err := u.Tick(u.ctx)
 		delay = u.nextDelay(err)
 	}
 }
@@ -227,6 +264,24 @@ func (u *Updater) Tick(ctx context.Context) error {
 	if u.disabled {
 		return nil
 	}
+	select {
+	case u.op <- struct{}{}:
+		defer func() { <-u.op }()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-u.ctx.Done():
+		return nil
+	}
+	u.mu.Lock()
+	done := u.applied
+	u.mu.Unlock()
+	if done || u.ctx.Err() != nil {
+		return nil // stopping or already applying: never stage again
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(u.ctx, cancel)() // Stop cancels the in-flight check
+
 	if err := u.cfg.Applier.CanApply(); err != nil {
 		// Not self-updatable (translocated, read-only, ...): still tell the
 		// UI a version exists so the banner can offer the browser download.
@@ -393,6 +448,10 @@ func (u *Updater) fetchAndVerify(ctx context.Context, info *Info) error {
 		ext = ".exe"
 	}
 	final := filepath.Join(dir, "update-"+info.Version+"-"+info.SHA256[:12]+ext)
+	u.mu.Lock()
+	ready := u.staged // the Ready payload stays until a newer one is verified
+	u.mu.Unlock()
+	u.cleanDir(dir, final, ready)
 
 	// A previous run may have left a good download behind.
 	reuse := false
@@ -409,12 +468,13 @@ func (u *Updater) fetchAndVerify(ctx context.Context, info *Info) error {
 			return err
 		}
 	}
-	u.cleanDir(dir, final)
 
 	staged, err := u.cfg.Verifier.Verify(ctx, final, info.Version)
 	if err != nil {
 		slog.Warn("updater: verification failed", "version", info.Version, "error", err)
-		_ = os.Remove(final)
+		if final != ready {
+			_ = os.Remove(final)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -429,8 +489,9 @@ func (u *Updater) fetchAndVerify(ctx context.Context, info *Info) error {
 	st := u.status
 	u.mu.Unlock()
 	if old != "" && old != staged {
-		u.cfg.Applier.Discard(old)
+		u.cfg.Applier.Discard(old) // only now that the newer one is Ready
 	}
+	u.cleanDir(dir, final, staged)
 	u.notify(st)
 	return nil
 }
@@ -510,14 +571,14 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// cleanDir removes everything in dir except keep (one pending update only).
-func (u *Updater) cleanDir(dir, keep string) {
+// cleanDir removes everything in dir except the keep paths.
+func (u *Updater) cleanDir(dir string, keep ...string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if p := filepath.Join(dir, e.Name()); p != keep {
+		if p := filepath.Join(dir, e.Name()); !slices.Contains(keep, p) {
 			_ = os.RemoveAll(p)
 		}
 	}
@@ -534,22 +595,49 @@ func (u *Updater) RequestRelaunch() {
 
 // ApplyReady applies the staged update, if any, and relaunches when
 // RequestRelaunch was called. The caller must be quitting: on Windows the
-// installer starts only after this process exits. It is a no-op without a
-// ready update and applies at most once. On failure the staged payload is
-// discarded, so the app keeps running its current version.
+// installer starts only after this process exits. It waits (bounded) for an
+// in-flight check to finish, so staging and applying never overlap. It is a
+// no-op without a ready update and applies at most once. On failure the staged
+// payload is discarded; if a relaunch was requested the current app is
+// relaunched instead, so the app never just vanishes.
 func (u *Updater) ApplyReady() error {
+	u.mu.Lock()
+	relaunch := u.relaunch
+	u.mu.Unlock()
+
+	select {
+	case u.op <- struct{}{}:
+		defer func() { <-u.op }()
+	case <-time.After(u.cfg.StopWait):
+		return u.applyFailed("", relaunch, errors.New("an update check is still running"))
+	}
+
 	u.mu.Lock()
 	if u.applied || u.status.Ready == "" || u.staged == "" {
 		u.mu.Unlock()
 		return nil
 	}
-	staged, relaunch := u.staged, u.relaunch
+	staged := u.staged
 	u.applied = true
 	u.mu.Unlock()
 
 	if err := u.cfg.Applier.Apply(staged, relaunch); err != nil {
-		u.cfg.Applier.Discard(staged)
-		return fmt.Errorf("apply update: %w", err)
+		return u.applyFailed(staged, relaunch, err)
 	}
 	return nil
+}
+
+func (u *Updater) applyFailed(staged string, relaunch bool, err error) error {
+	err = fmt.Errorf("apply update: %w", err)
+	slog.Error("updater: apply failed", "error", err)
+	if staged != "" {
+		u.cfg.Applier.Discard(staged)
+	}
+	if relaunch {
+		if rerr := u.cfg.Applier.RelaunchCurrent(); rerr != nil {
+			slog.Error("updater: relaunch after failed apply", "error", rerr)
+			err = fmt.Errorf("%w (relaunch: %v)", err, rerr)
+		}
+	}
+	return err
 }
