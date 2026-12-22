@@ -44,7 +44,7 @@ final class AppModel {
         if let s = UserDefaults.standard.string(forKey: "SP2PServer"), !s.isEmpty { config.serverURL = s }
         client = SP2PClient(configuration: config)
         let fake = fakeState.flatMap { FakeData.screen(named: $0) } != nil
-        let grace = fake ? nil : BackgroundGrace(host: UIApplication.shared, notifier: SystemNotifier())
+        let grace = fake ? nil : BackgroundGrace(host: LiveBackgroundTaskHost(), notifier: SystemNotifier())
         self.grace = grace
         if UserDefaults.standard.string(forKey: "SP2PFakeState") == nil { SendStaging.purgeStale() }
         if let fakeState, let s = FakeData.screen(named: fakeState) {
