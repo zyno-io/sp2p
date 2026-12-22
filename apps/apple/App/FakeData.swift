@@ -15,6 +15,7 @@ enum FakeData {
         "05-receive-nondefault-host", "06-relay-prompt", "07-receive-progress",
         "08-receive-done", "09-error-wrong-code", "10-error-expired",
         "11-receive-done-photo", "12-send-preparing-photos", "13-send-reconnecting",
+        "14-receive-connecting", "15-send-verifying", "16-send-done", "17-error-connection",
     ]
 
     static var now: Date { AppClock.fixed.now() }
@@ -58,6 +59,8 @@ enum FakeData {
         case "03-send-verify":
             var t = sendBase
             t.status = .connecting
+            t.step = .route
+            t.attempts = ["tcp": "trying", "webrtc": "trying"]
             t.peerType = "browser"
             t.verifyCode = "a3f81c07"
             return .transfer(t)
@@ -77,6 +80,8 @@ enum FakeData {
             t.peerType = "cli"
             t.verifyCode = "a3f81c07"
             t.method = "webrtc"
+            t.step = .data
+            t.rate = TransferRate(bytesPerSecond: 11.4 * Double(mib))
             t.done = 612 * mib
             t.total = 1536 * mib
             return .transfer(t)
@@ -86,6 +91,7 @@ enum FakeData {
             t.done = t.size
             t.total = t.size
             t.durationMs = 38_400
+            t.method = "webrtc"
             t.savedPath = "/var/mobile/Containers/Data/Application/SP2P/Documents/Received/design-assets"
             return .transfer(t)
         case "09-error-wrong-code":
@@ -97,6 +103,7 @@ enum FakeData {
         case "10-error-expired":
             var t = recvBase
             t.status = .failed
+            t.step = .peer
             t.error = ErrorInfo(
                 code: "link_expired", message: "This link has expired or was closed.",
                 detail: "session not found")
@@ -111,6 +118,7 @@ enum FakeData {
             t.done = t.size
             t.total = t.size
             t.durationMs = 1_800
+            t.method = "tcp"
             t.savedPath = "/var/mobile/Containers/Data/Application/SP2P/Documents/Received/IMG_4021.HEIC"
             return .transfer(t)
         case "12-send-preparing-photos":
@@ -118,10 +126,44 @@ enum FakeData {
             t.name = "5 photos and videos"
             t.fileCount = 5
             t.prepDone = 2
+            t.copying = true
             return .transfer(t)
         case "13-send-reconnecting":
             var t = sendBase
             t.signaling = "reconnecting"
+            return .transfer(t)
+        case "14-receive-connecting":
+            var t = recvBase
+            t.step = .peer
+            return .transfer(t)
+        case "15-send-verifying":
+            var t = sendBase
+            t.status = .transferring
+            t.step = .data
+            t.peerType = "cli"
+            t.verifyCode = "a3f81c07"
+            t.method = "tcp"
+            t.done = t.size
+            t.total = t.size
+            return .transfer(t)
+        case "16-send-done":
+            var t = sendBase
+            t.status = .done
+            t.step = .data
+            t.method = "webrtc"
+            t.relayed = true
+            t.done = t.size
+            t.durationMs = 96_000
+            return .transfer(t)
+        case "17-error-connection":
+            var t = recvBase
+            t.status = .failed
+            t.step = .route
+            t.peerType = "browser"
+            t.attempts = ["tcp": "failed", "webrtc": "failed"]
+            t.error = ErrorInfo(
+                code: "p2p_failed", message: "Couldn't connect to the other device.",
+                detail: "all connection methods failed")
             return .transfer(t)
         default:
             return nil

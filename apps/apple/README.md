@@ -41,6 +41,15 @@ launch argument `-SP2PServer http://127.0.0.1:8080`. Received files land in
 
 Open a link in a booted simulator: `xcrun simctl openurl booted 'sp2p://host/r#code'`.
 
+## Transfer status
+
+`App/TransferStatus.swift` shows the same stages as the web page: server, peer,
+key exchange (with the verification code), connection (TCP and WebRTC attempts,
+then the route used) and data (percent, speed over the last 5 s, time left).
+`TransferState.step` follows the core's phase, peer and connection events; a
+failure marks the stage it happened in. Finished transfers list size, time,
+average speed and connection.
+
 ## Photos and Files
 
 - **Send photos:** `PhotosPicker` with `.current` encoding sends originals
@@ -142,7 +151,8 @@ to TestFlight (no review submission). Lane: `fastlane/Fastfile` `beta`
 `05-receive-nondefault-host`, `06-relay-prompt`, `07-receive-progress`,
 `08-receive-done`, `09-error-wrong-code`, `10-error-expired`,
 `11-receive-done-photo` (Save to Photos / Save to Files), `12-send-preparing-photos`,
-`13-send-reconnecting`.
+`13-send-reconnecting`, `14-receive-connecting`, `15-send-verifying`,
+`16-send-done`, `17-error-connection`.
 
 `UITests/ScreenshotTests` launches each in light and dark and attaches
 `<state>-<light|dark>` screenshots. CI (`.github/workflows/apps-ios.yml`)

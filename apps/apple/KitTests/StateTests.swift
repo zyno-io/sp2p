@@ -59,6 +59,77 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(t.status, .transferring)
         XCTAssertEqual(t.done, 5)
     }
+
+    func testSendStepsFollowTheCore() {
+        var t = TransferState(kind: .send, status: .preparing)
+        t.apply(.phase("connecting"))
+        XCTAssertEqual(t.step, .server)
+        t.apply(.phase("registered"))
+        XCTAssertEqual(t.step, .peer)
+        t.apply(.peer("browser"))
+        t.apply(.phase("key_exchange"))
+        XCTAssertEqual(t.step, .keys)
+        t.apply(.verifyCode("a3f81c07"))
+        t.apply(.phase("p2p_connecting"))
+        XCTAssertEqual(t.step, .route)
+        t.apply(.connection(method: "tcp", state: "trying", relayed: false, detail: ""))
+        t.apply(.connection(method: "webrtc", state: "trying", relayed: false, detail: ""))
+        XCTAssertEqual(StepText.detail(.route, t, state: .active), "Trying TCP and WebRTC")
+        t.apply(.connection(method: "tcp", state: "failed", relayed: false, detail: "x"))
+        XCTAssertEqual(StepText.detail(.route, t, state: .active), "TCP failed · Trying WebRTC")
+        t.apply(.connection(method: "webrtc", state: "selected", relayed: true, detail: ""))
+        t.apply(.phase("p2p_connected"))
+        XCTAssertEqual(t.step, .data)
+        XCTAssertEqual(StepText.title(.route, t, state: .done), "Connected through a relay")
+        t.apply(.progress(done: 10, total: 10))
+        XCTAssertEqual(StepText.title(.data, t, state: .active), "Waiting for the receiver to verify")
+    }
+
+    func testReceiverJoinsAfterReachingTheServer() {
+        var t = receive()
+        t.apply(.phase("connecting"))
+        t.apply(.phase("key_exchange"))  // sent before the session is joined
+        XCTAssertEqual(t.step, .peer)
+        t.apply(.peer("cli"))
+        XCTAssertEqual(t.step, .keys)
+    }
+
+    func testRearmGoesBackToWaiting() {
+        var t = TransferState(kind: .send, status: .connecting)
+        t.apply(.verifyCode("a3f81c07"))
+        t.apply(.connection(method: "tcp", state: "failed", relayed: false, detail: ""))
+        t.apply(.rearm(reason: "x", attempt: 1, max: 5))
+        t.apply(.phase("registered"))
+        XCTAssertEqual(t.status, .waiting)
+        XCTAssertEqual(t.step, .peer)
+        XCTAssertTrue(t.attempts.isEmpty)
+    }
+
+    func testFailureMarksTheStepItHappenedIn() {
+        var t = receive()
+        t.apply(.phase("p2p_connecting"))
+        t.status = .failed
+        XCTAssertEqual(StepText.state(.keys, t), .done)
+        XCTAssertEqual(StepText.state(.route, t), .failed)
+        XCTAssertEqual(StepText.state(.data, t), .pending)
+    }
+
+    func testSpeedAndTimeLeftFollowRecentProgress() {
+        var t = receive()
+        let start = Date(timeIntervalSince1970: 1_000)
+        t.apply(.progress(done: 0, total: 10_000), now: start)
+        XCTAssertNil(t.secondsLeft)
+        for i in 1...10 {  // 100 B/s
+            t.apply(.progress(done: Int64(i) * 100, total: 10_000), now: start.addingTimeInterval(Double(i)))
+        }
+        XCTAssertEqual(t.rate.bytesPerSecond ?? 0, 100, accuracy: 0.01)
+        XCTAssertEqual(t.secondsLeft, 90)
+        for i in 1...6 {  // then 1000 B/s: the old speed leaves the window
+            t.apply(.progress(done: 1_000 + Int64(i) * 1_000, total: 10_000), now: start.addingTimeInterval(10 + Double(i)))
+        }
+        XCTAssertEqual(t.rate.bytesPerSecond ?? 0, 1_000, accuracy: 0.01)
+        XCTAssertEqual(t.secondsLeft, 3)
+    }
 }
 
 /// Staging dirs and the Save to Photos decision (no Photos library needed).
