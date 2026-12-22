@@ -222,6 +222,39 @@ func TestServerChangeInvalidatesCache(t *testing.T) {
 	}
 }
 
+// An updated or reinstalled app must not reuse the result its predecessor
+// cached, or it would not see a release published since then for 6 hours.
+func TestAppVersionChangeInvalidatesCache(t *testing.T) {
+	f := newFixture(t, "x")
+	f.version = "0.1.2"
+	_ = f.updater("0.1.2").Tick(t.Context())
+	f.version = "0.1.3"
+	u := f.updater("0.1.3")
+	_ = u.Tick(t.Context())
+	if f.checks.Load() != 2 {
+		t.Errorf("checks = %d, want 2", f.checks.Load())
+	}
+}
+
+func TestNoUpdateRemovesLeftoverInstallers(t *testing.T) {
+	f := newFixture(t, "x")
+	f.version = "0.1.2"
+	u := f.updater("0.1.2")
+	stale := filepath.Join(u.updatesDir(), "update-0.1.1-abc.exe")
+	if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("leftover installer still present: %v", err)
+	}
+}
+
 func TestRefusesDowngradeAndSameVersion(t *testing.T) {
 	for _, offered := range []string{"0.9.0", "1.0.0"} {
 		f := newFixture(t, "x")
