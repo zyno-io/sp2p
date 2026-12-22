@@ -41,6 +41,33 @@ data class ApprovalUi(val name: String, val size: Long, val isFolder: Boolean, v
 
 data class RearmUi(val attempt: Long, val max: Long)
 
+/** The stages every transfer goes through, in order. */
+enum class Step { Server, Peer, Keys, Route, Data }
+
+data class RateSample(val atMs: Long, val bytes: Long)
+
+/**
+ * Current speed over the last few seconds of progress events, so it follows
+ * changes without jumping on every event. Times are from a monotonic clock.
+ */
+data class TransferRate(val bytesPerSecond: Double? = null, val samples: List<RateSample> = emptyList()) {
+    fun add(bytes: Long, nowMs: Long): TransferRate {
+        val all = samples + RateSample(nowMs, bytes)
+        // Keep one sample at or before the window's start, so the span covers it.
+        var from = 0
+        while (all.size - from > 2 && nowMs - all[from + 1].atMs >= WINDOW_MS) from++
+        val kept = all.drop(from)
+        val span = nowMs - kept.first().atMs
+        if (span < MINIMUM_SPAN_MS) return copy(samples = kept)
+        return TransferRate(((bytes - kept.first().bytes) * 1000.0 / span).coerceAtLeast(0.0), kept)
+    }
+
+    private companion object {
+        const val WINDOW_MS = 5_000L
+        const val MINIMUM_SPAN_MS = 500L
+    }
+}
+
 data class TransferUi(
     val kind: Kind,
     val status: Status,
@@ -69,7 +96,29 @@ data class TransferUi(
     val durationMs: Long = 0,
     val errorMessage: String = "",
     val errorDetail: String = "",
+    /** The stage in progress; earlier ones are done. */
+    val step: Step = Step.Server,
+    /** Each connection method's latest state ("trying", "connected", "failed", "skipped"). */
+    val attempts: Map<String, String> = emptyMap(),
+    val rate: TransferRate = TransferRate(),
 ) {
+    /** Everything is sent; the receiver is checking it (or this device is checking and saving what it received). */
+    val isFinishing: Boolean
+        get() = status == Status.Transferring && total > 0 && done >= total
+
+    /** Seconds left at the current speed; null when unknown. */
+    val secondsLeft: Long?
+        get() {
+            val speed = rate.bytesPerSecond ?: return null
+            if (total <= done || speed < 1) return null
+            val s = kotlin.math.ceil((total - done) / speed)
+            return if (s < 360_000) s.toLong() else null // 100 hours: not a useful estimate
+        }
+
+    /** Average speed of a finished transfer in bytes per second. */
+    val averageSpeed: Double?
+        get() = if (durationMs > 0 && done > 0) done / (durationMs / 1000.0) else null
+
     /** Only while connecting or moving data; a link that merely waits does not hold the screen on. */
     val keepScreenOn: Boolean
         get() = holdKeepAlive

@@ -5,6 +5,7 @@ package io.zyno.sp2p.app.state
 import android.app.Application
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import io.zyno.sp2p.app.BuildConfig
 import io.zyno.sp2p.app.keepalive.KeepAlive
 import io.zyno.sp2p.app.keepalive.TransferBridge
@@ -246,7 +247,8 @@ class TransferHost(
                     }
                     // Publish or delete the pending Downloads item before the UI sees the result.
                     val ev = if (session != null) withContext(Dispatchers.IO) { session.onEvent(e) } else e
-                    _state.update { if (gen == my) it?.reduce(ev) else it }
+                    val now = SystemClock.elapsedRealtime()
+                    _state.update { if (gen == my) it?.reduce(ev, now) else it }
                     if (session != null && ev is Sp2pEvent.Complete) {
                         _state.update { if (gen == my) it?.let(session::markSaved) else it }
                     }

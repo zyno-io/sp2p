@@ -12,10 +12,8 @@ import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,8 +40,8 @@ import io.zyno.sp2p.app.state.TransferUi
 import java.time.ZoneId
 import java.util.Locale
 
-/** Clock inputs, injectable so fake mode is deterministic. */
-data class Clock(val nowMs: () -> Long, val zone: ZoneId, val locale: Locale) {
+/** Clock inputs, injectable so fake mode is deterministic. [animate] is off there. */
+data class Clock(val nowMs: () -> Long, val zone: ZoneId, val locale: Locale, val animate: Boolean = true) {
     companion object {
         fun system() = Clock({ System.currentTimeMillis() }, ZoneId.systemDefault(), Locale.getDefault())
     }
@@ -55,20 +53,13 @@ fun TransferCard(t: TransferUi, clock: Clock, actions: Actions) {
     val kicker = if (send) "Sending" else "Receiving"
     val meta = describe(t.size, t.isFolder, t.fileCount)
     when (t.status) {
-        Status.Preparing -> SectionCard {
-            CardHeader(kicker, if (t.fileCount > 0) "Preparing ${t.fileCount} items…" else "Preparing…", t.name)
+        Status.Preparing, Status.Connecting, Status.Transferring -> SectionCard {
+            CardHeader(kicker, t.name.ifEmpty { "Connecting…" }, meta)
+            StepList(t, clock.animate)
+            if (t.status == Status.Transferring) TransferProgress(t)
             ButtonRow { PlainButton("Cancel", actions::cancel) }
         }
         Status.Waiting -> Waiting(t, clock, actions, meta)
-        Status.Connecting -> SectionCard {
-            val peer = if (t.peerType.isNotEmpty()) "Connected to ${t.peerType}" else "Connecting…"
-            CardHeader(kicker, t.name.ifEmpty { peer }, listOf(peer, meta).filter { it.isNotEmpty() }.joinToString(" · "))
-            if (t.verifyCode.isNotEmpty()) {
-                VerifyBlock(t.verifyCode)
-                StatusText("Check that this code matches on the other side.")
-            }
-            ButtonRow { PlainButton("Cancel", actions::cancel) }
-        }
         Status.Approval -> SectionCard {
             val a = t.approval
             val parts = buildList {
@@ -93,12 +84,15 @@ fun TransferCard(t: TransferUi, clock: Clock, actions: Actions) {
                 PlainButton("Don't", { actions.answerRelay(false) })
             }
         }
-        Status.Transferring -> Progress(t, kicker, meta, actions)
-        Status.Done -> Done(t, meta, actions)
+        Status.Done -> Done(t, actions)
         Status.Failed, Status.Cancelled -> SectionCard {
             CardHeader(kicker, t.name.ifEmpty { if (send) "Send" else "Receive" }, meta)
-            if (t.status == Status.Cancelled && t.errorMessage.isEmpty()) StatusText("Cancelled.")
-            else ErrorBlock(t.errorMessage, t.errorDetail)
+            if (t.status == Status.Failed) {
+                ErrorBlock(t.errorMessage, t.errorDetail)
+                StepList(t, clock.animate)
+            } else {
+                StatusText("Cancelled.")
+            }
             ButtonRow { PlainButton("Dismiss", actions::dismiss) }
         }
     }
@@ -125,9 +119,13 @@ private fun Waiting(t: TransferUi, clock: Clock, actions: Actions, meta: String)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(12.dp),
         )
-        StatusText("Waiting for the receiver. Keep SP2P open.")
         val expires = formatExpiry(t.expiresMs, clock.nowMs(), clock.zone, clock.locale)
-        if (expires.isNotEmpty()) StatusText("The link expires $expires.")
+        StepRow(
+            StepStatus.Active,
+            "Waiting for the receiver",
+            "Keep SP2P open." + if (expires.isEmpty()) "" else " The link expires $expires.",
+            clock.animate,
+        )
         t.rearm?.let {
             WarningText("A receiver failed to connect; the link still works (${it.attempt}/${it.max}).")
         }
@@ -140,43 +138,12 @@ private fun Waiting(t: TransferUi, clock: Clock, actions: Actions, meta: String)
 }
 
 @Composable
-private fun Progress(t: TransferUi, kicker: String, meta: String, actions: Actions) {
-    SectionCard {
-        CardHeader(kicker, t.name, meta)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            when (t.method) {
-                "tcp" -> Badge("Direct TCP")
-                "webrtc" -> Badge("WebRTC")
-            }
-            if (t.relayed) Badge("Relayed", warn = true)
-        }
-        val total = if (t.total > 0) t.total else t.size
-        val pct = percent(t.done, total)
-        LinearProgressIndicator(
-            progress = { pct / 100f },
-            modifier = Modifier.fillMaxWidth(),
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-            strokeCap = StrokeCap.Round,
-            gapSize = 0.dp,
-            drawStopIndicator = {},
-        )
-        StatusText(if (total > 0) "${formatSize(t.done)} of ${formatSize(total)} · $pct%" else formatSize(t.done))
-        if (t.verifyCode.isNotEmpty()) VerifyBlock(t.verifyCode)
-        ButtonRow { PlainButton("Cancel", actions::cancel) }
-    }
-}
-
-@Composable
-private fun Done(t: TransferUi, meta: String, actions: Actions) {
+private fun Done(t: TransferUi, actions: Actions) {
     SectionCard {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CheckBadge() }
         if (t.kind == Kind.Send) {
-            val detail = listOfNotNull(
-                formatSize(t.size).takeIf { t.size >= 0 },
-                "in ${formatDuration(t.durationMs)}".takeIf { t.durationMs > 0 },
-            ).joinToString(" ")
             Centered("Sent ${t.name}", MaterialTheme.typography.titleLarge, FontWeight.SemiBold)
-            if (detail.isNotEmpty()) Centered("($detail)")
+            TransferSummary(t)
         } else {
             val context = LocalContext.current
             Centered("Saved ${t.name}", MaterialTheme.typography.titleLarge, FontWeight.SemiBold)
@@ -184,7 +151,7 @@ private fun Done(t: TransferUi, meta: String, actions: Actions) {
             if (where.isNotEmpty()) {
                 Centered(where, MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
             }
-            if (meta.isNotEmpty()) Centered(meta)
+            TransferSummary(t)
             if (t.savedUri.isNotEmpty()) {
                 ButtonRow {
                     PrimaryButton("Open", { openSaved(context, t.savedUri, t.savedMime) })
@@ -194,7 +161,7 @@ private fun Done(t: TransferUi, meta: String, actions: Actions) {
                 ExportSection(t.export, actions)
             }
         }
-        ButtonRow { PlainButton("Dismiss", actions::dismiss, Modifier.fillMaxWidth()) }
+        ButtonRow { PlainButton("Dismiss", actions::dismiss) }
     }
 }
 

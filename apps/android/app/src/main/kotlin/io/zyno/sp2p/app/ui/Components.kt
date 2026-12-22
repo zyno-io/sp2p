@@ -7,7 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,11 +24,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -104,9 +106,9 @@ fun ErrorBlock(message: String, detail: String) {
 }
 
 @Composable
-fun VerifyBlock(code: String) {
+fun VerifyBlock(code: String, modifier: Modifier = Modifier, hint: Boolean = false) {
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
             .padding(12.dp),
@@ -118,33 +120,40 @@ fun VerifyBlock(code: String) {
             style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace, letterSpacing = 2.sp),
             fontWeight = FontWeight.SemiBold,
         )
+        if (hint) {
+            Text(
+                "Check that this code matches on the other side.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** Buttons side by side, all the same width and height. */
+@Composable
+fun ButtonRow(content: @Composable () -> Unit) {
+    Layout(content, Modifier.fillMaxWidth()) { measurables, constraints ->
+        if (measurables.isEmpty()) return@Layout layout(constraints.minWidth, 0) {}
+        val gap = 8.dp.roundToPx()
+        val width = constraints.maxWidth
+        val each = ((width - gap * (measurables.size - 1)) / measurables.size).coerceAtLeast(0)
+        val height = measurables.maxOf { it.maxIntrinsicHeight(each) }
+        val placeables = measurables.map { it.measure(Constraints.fixed(each, height)) }
+        layout(width, height) {
+            placeables.forEachIndexed { i, p -> p.placeRelative(i * (each + gap), 0) }
+        }
     }
 }
 
 @Composable
-fun ButtonRow(content: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
-}
-
-@Composable
 fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Button(onClick, modifier) { Text(text) }
+    Button(onClick, modifier) { Text(text, textAlign = TextAlign.Center) }
 }
 
 @Composable
 fun PlainButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     OutlinedButton(onClick, modifier, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) {
-        Text(text)
+        Text(text, textAlign = TextAlign.Center)
     }
-}
-
-@Composable
-fun Badge(text: String, warn: Boolean = false) {
-    val c = if (warn) warnColor else MaterialTheme.colorScheme.onSurfaceVariant
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        color = c,
-        modifier = Modifier.border(1.dp, c.copy(alpha = 0.5f), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
-    )
 }

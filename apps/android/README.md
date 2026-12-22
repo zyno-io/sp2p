@@ -32,6 +32,15 @@ cd apps/android
 Core unit tests are pure Kotlin (event mapping, name handling): the AAR holds
 Android `.so` files only, so nothing can load the Go core on the JVM.
 
+## Transfer status
+
+`app/.../ui/TransferStatus.kt` shows the same stages as the web page: server,
+peer, key exchange (with the verification code), connection (TCP and WebRTC
+attempts, then the route used) and data (percent, speed over the last 5 s, time
+left). `TransferUi.step` follows the core's phase, peer and connection events; a
+failure marks the stage it happened in. Finished transfers list size, time,
+average speed and connection.
+
 ## Fake states and screenshots
 
 `FakeState` (`app/.../ui/Fake.kt`) holds deterministic UI states with a fixed
@@ -39,7 +48,8 @@ clock (2026-12-16T12:00Z, UTC, en-US): `01-home`, `02-send-waiting`,
 `03-send-verify`, `04-receive-preview`, `05-receive-nondefault-host`,
 `06-relay-prompt`, `07-receive-progress`, `08-receive-done`,
 `09-error-wrong-code`, `10-error-expired`, `11-receive-done-downloads`,
-`12-receive-done-folder-export`. They render the same composables
+`12-receive-done-folder-export`, `13-receive-connecting`, `14-send-verifying`,
+`15-send-done`, `16-error-connection`. They render the same composables
 as the real app.
 
 `ScreenshotTest` (Roborazzi, Robolectric) writes light and dark PNGs for phone
