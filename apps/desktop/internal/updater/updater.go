@@ -36,7 +36,7 @@ import (
 // Defaults.
 const (
 	CheckInterval = 6 * time.Hour
-	InitialDelay  = 30 * time.Second
+	InitialDelay  = 5 * time.Second
 	MaxDownload   = 300 << 20
 	checkTimeout  = 15 * time.Second
 	downloadLimit = 30 * time.Minute
