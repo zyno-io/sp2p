@@ -767,3 +767,79 @@ func TestBusyWhileATransferIsActive(t *testing.T) {
 	h.core.lastHandle().ls.OnError("network", "gone", "")
 	h.eventually("send finished", func() bool { return !h.s.Busy() })
 }
+
+func TestStepsFollowTheCore(t *testing.T) {
+	h := newHarness(t)
+	id, _ := h.s.SendPaths([]string{"/x/a"}, SrcDrop)
+	fh := h.core.lastHandle()
+	want := func(step string) TransferState {
+		t.Helper()
+		tr, _ := h.transfer(id)
+		if tr.Step != step {
+			t.Fatalf("step = %q, want %q", tr.Step, step)
+		}
+		return tr
+	}
+	fh.ls.OnPhase("connecting")
+	want(StepServer)
+	fh.ls.OnPhase("registered")
+	fh.ls.OnLink("https://sp2p.io/r#"+testCode, testCode)
+	want(StepPeer)
+	fh.ls.OnPeer("browser")
+	fh.ls.OnPhase("peer_joined") // never goes back
+	want(StepKeys)
+	fh.ls.OnVerifyCode("111 222")
+	fh.ls.OnConnection("tcp", "failed", false, "x")
+	fh.ls.OnConnection("webrtc", "trying", false, "x")
+	if tr := want(StepRoute); tr.TCPState != "failed" || tr.WebRTCState != "trying" {
+		t.Fatalf("attempts = %q, %q", tr.TCPState, tr.WebRTCState)
+	}
+	fh.ls.OnRearm("peer_left", 1, 3)
+	if tr := want(StepPeer); tr.TCPState != "" || tr.WebRTCState != "" {
+		t.Fatalf("attempts kept after a re-arm: %+v", tr)
+	}
+	fh.ls.OnPhase("p2p_connected")
+	want(StepData)
+}
+
+func TestReceiverJoinsAfterReachingTheServer(t *testing.T) {
+	h := newHarness(t)
+	tid, fh := h.accept(h.openReady(testCode))
+	if tr, _ := h.transfer(tid); tr.Step != StepServer {
+		t.Fatalf("step = %q", tr.Step)
+	}
+	fh.ls.OnPhase("key_exchange") // sent before the session is joined
+	if tr, _ := h.transfer(tid); tr.Step != StepPeer {
+		t.Fatalf("step = %q", tr.Step)
+	}
+	fh.ls.OnPeer("cli")
+	if tr, _ := h.transfer(tid); tr.Step != StepKeys {
+		t.Fatalf("step = %q", tr.Step)
+	}
+}
+
+func TestSpeedFollowsRecentProgress(t *testing.T) {
+	h := newHarness(t)
+	tid, fh := h.accept(h.openReady(testCode))
+	speed := func() int64 { tr, _ := h.transfer(tid); return tr.SpeedBps }
+	fh.ls.OnProgress(0, 10_000)
+	if speed() != 0 {
+		t.Fatalf("speed from one sample: %d", speed())
+	}
+	done := int64(0)
+	step := func(n int, perSecond int64) {
+		for range n {
+			h.clk.advance(time.Second)
+			done += perSecond
+			fh.ls.OnProgress(done, 10_000)
+		}
+	}
+	step(10, 100)
+	if speed() != 100 {
+		t.Fatalf("speed = %d, want 100", speed())
+	}
+	step(6, 1000) // the old speed leaves the window
+	if speed() != 1000 {
+		t.Fatalf("speed = %d, want 1000", speed())
+	}
+}

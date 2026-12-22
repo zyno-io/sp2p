@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Api, AppInfo, OpenResult } from "./api";
-import { el, renderLink, renderTransfer } from "./cards";
+import { el, patchCard, renderLink, renderTransfer } from "./cards";
 import type { Ctx } from "./cards";
 import { Store } from "./store";
 import type { Item } from "./store";
@@ -15,6 +15,7 @@ function $<T extends HTMLElement>(id: string): T {
 interface Rendered {
   rev: number;
   node: HTMLElement;
+  running: boolean; // a transferring card, which may be patched in place
 }
 
 export async function start(api: Api): Promise<void> {
@@ -51,9 +52,15 @@ export async function start(api: Api): Promise<void> {
       let r = rendered.get(key);
       if (!r || r.rev !== rev) {
         const node = it.kind === "link" ? renderLink(it.link, ctx) : renderTransfer(it.transfer, ctx);
-        if (r) r.node.replaceWith(node);
-        r = { rev, node };
-        rendered.set(key, r);
+        // Only a transferring card keeps its shape and its one action, Cancel.
+        const running = it.kind === "transfer" && it.transfer.status === "transferring";
+        if (r && running && r.running && patchCard(r.node, node)) {
+          r.rev = rev;
+        } else {
+          if (r) r.node.replaceWith(node);
+          r = { rev, node, running };
+          rendered.set(key, r);
+        }
       }
       // Keep DOM order equal to item order with minimal moves.
       const want: Element | null = prev ? prev.nextElementSibling : cards.firstElementChild;

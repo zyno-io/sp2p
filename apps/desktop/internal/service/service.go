@@ -57,6 +57,7 @@ type transferEntry struct {
 	items      int
 	prevStatus string // status before a relay prompt
 	reported   string
+	speed      speedMeter
 }
 
 type outItem struct {
@@ -560,7 +561,7 @@ func (s *Service) AcceptLink(linkID string, previewRev int64) AcceptResult {
 	t := &transferEntry{
 		ready: make(chan struct{}), final: make(chan struct{}), linkID: linkID, sessionID: e.st.SessionID, trusted: e.st.DefaultServer,
 		st: TransferState{
-			ID: s.newIDLocked("t"), Seq: s.nextSeqLocked(), Kind: KindReceive, Status: StatusConnecting,
+			ID: s.newIDLocked("t"), Seq: s.nextSeqLocked(), Kind: KindReceive, Status: StatusConnecting, Step: StepServer,
 			Name: e.st.Name, Size: e.st.Size, IsFolder: e.st.IsFolder, FileCount: e.st.FileCount,
 			StartedMs: s.nowMs(),
 		},
@@ -599,7 +600,7 @@ func (s *Service) SendPaths(paths []string, src Source) (string, error) {
 	t := &transferEntry{
 		ready: make(chan struct{}), final: make(chan struct{}), items: len(paths), trusted: true,
 		st: TransferState{
-			ID: s.newIDLocked("t"), Seq: s.nextSeqLocked(), Kind: KindSend, Status: StatusPreparing,
+			ID: s.newIDLocked("t"), Seq: s.nextSeqLocked(), Kind: KindSend, Status: StatusPreparing, Step: StepServer,
 			Name: name, Size: size, IsFolder: isFolder, FileCount: int64(len(paths)), StartedMs: s.nowMs(),
 		},
 	}
@@ -871,7 +872,10 @@ func (l *listener) update(f func(t *transferEntry)) {
 }
 
 func (l *listener) OnPhase(phase string) {
-	l.update(func(t *transferEntry) { t.st.Phase = phase })
+	l.update(func(t *transferEntry) {
+		t.st.Phase = phase
+		t.advance(stepForPhase(t.st.Kind, phase))
+	})
 }
 
 func (l *listener) OnLink(shareURL, code string) {
@@ -882,6 +886,7 @@ func (l *listener) OnLink(shareURL, code string) {
 		}
 		t.st.Status = StatusWaiting
 		t.st.Signaling = ""
+		t.advance(StepPeer)
 	})
 }
 
@@ -901,6 +906,7 @@ func (l *listener) OnSignaling(state string) {
 func (l *listener) OnPeer(clientType string) {
 	l.update(func(t *transferEntry) {
 		t.st.PeerType = clientType
+		t.advance(StepKeys)
 		if t.st.Status == StatusWaiting || t.st.Status == StatusPreparing {
 			t.st.Status = StatusConnecting
 		}
@@ -910,6 +916,7 @@ func (l *listener) OnPeer(clientType string) {
 func (l *listener) OnVerifyCode(code string) {
 	l.update(func(t *transferEntry) {
 		t.st.VerifyCode = code
+		t.advance(StepRoute)
 		if t.st.Status == StatusWaiting {
 			t.st.Status = StatusConnecting
 		}
@@ -917,12 +924,21 @@ func (l *listener) OnVerifyCode(code string) {
 }
 
 func (l *listener) OnConnection(method, state string, relayed bool, detail string) {
-	// Only "selected" is authoritative; "connected" is per-method progress and
-	// a losing method can report it after the winner is chosen.
-	if state != "selected" || (method != "tcp" && method != "webrtc") {
+	if method != "tcp" && method != "webrtc" {
 		return
 	}
-	l.update(func(t *transferEntry) { t.st.Method, t.st.Relayed = method, relayed })
+	l.update(func(t *transferEntry) {
+		// Only "selected" is authoritative; the others are per-method progress
+		// and a losing method can report "connected" after the winner is chosen.
+		switch {
+		case state == "selected":
+			t.st.Method, t.st.Relayed = method, relayed
+		case method == "tcp":
+			t.st.TCPState = state
+		default:
+			t.st.WebRTCState = state
+		}
+	})
 }
 
 // SetUpdateState records the updater's status and sends it to the UI. The
@@ -997,6 +1013,8 @@ func (l *listener) OnApprovalNeeded(name string, size int64, isFolder bool, file
 func (l *listener) OnProgress(done, total int64) {
 	l.update(func(t *transferEntry) {
 		t.st.Done = done
+		t.advance(StepData)
+		t.st.SpeedBps = t.speed.add(done, l.s.clk.Now())
 		if total > 0 {
 			t.st.Total = total
 		}
@@ -1030,7 +1048,8 @@ func (l *listener) OnRearm(reason string, attempt, max int64) {
 		t.st.Rearm = &Rearm{Reason: reason, Attempt: attempt, Max: max}
 		t.st.Relay, t.st.Approval = false, nil
 		t.st.VerifyCode, t.st.PeerType, t.st.Method, t.st.Relayed = "", "", "", false
-		t.st.Done = 0
+		t.st.Done, t.st.SpeedBps, t.speed = 0, 0, speedMeter{}
+		t.st.Step, t.st.TCPState, t.st.WebRTCState = StepPeer, "", ""
 		t.st.Status = StatusWaiting
 	})
 }

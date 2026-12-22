@@ -72,6 +72,15 @@ URLs or paths. The leak test checks this.
 needs an external `sp2p-server` (it never starts one) and exits 0 when every
 case passed. Most cases use auto transport (TCP and WebRTC race); `app-app-tcp` and `app-app-webrtc` force a lane and require it to carry the transfer. The report lists the method and whether the route was relayed.
 
+## Transfer status
+
+Running cards list the same stages as the web page and the mobile apps: server,
+peer, key exchange (with the verification code), connection and data. The service
+derives `step`, the TCP and WebRTC attempts and the current speed (last 5 s) from
+the core's events (`internal/service/progress.go`); the wording is in
+`frontend/src/steps.ts`. A transferring card is patched in place, because
+progress arrives about ten times a second.
+
 ## Updates
 
 The app updates itself in the background; the banner's browser download stays as the fallback.
