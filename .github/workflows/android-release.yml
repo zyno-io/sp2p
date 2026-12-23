@@ -1,0 +1,151 @@
+name: Android release (Google Play)
+
+# android-vX.Y.Z[-suffix] tags (or a manual run from main with a version input)
+# build a signed app bundle and upload it to the Play internal testing track.
+# Nothing is promoted further. See apps/android/README.md "Play releases".
+#
+# Without PLAY_SERVICE_ACCOUNT_JSON the upload is skipped and the signed bundle
+# is only an artifact: Play wants the first bundle of an app uploaded by hand.
+#
+# versionCode = github.run_number + VERSION_CODE_OFFSET, so it only increases.
+# Never lower the offset.
+on:
+  push:
+    tags: ["android-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, X.Y.Z or X.Y.Z-suffix (run from main)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sp2p-android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERSION_CODE_OFFSET: "1000"
+
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/android
+    steps:
+      - name: Parse the version
+        id: parse
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$REF" != refs/heads/main ]; then
+              echo "::error::Manual runs must be dispatched from main (got $REF)"
+              exit 1
+            fi
+            VERSION="${INPUT_VERSION#android-v}"
+          else
+            VERSION="${REF_NAME#android-v}"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$VERSION' is not X.Y.Z[-suffix]"
+            exit 1
+          fi
+          {
+            echo "version=$VERSION"
+            echo "code=$((GITHUB_RUN_NUMBER + VERSION_CODE_OFFSET))"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Android SDK, platform and NDK
+        working-directory: .
+        run: |
+          # The runner image ships an SDK; make sure ANDROID_HOME points at it.
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;27.1.12297006" "platforms;android-37.1"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+          working-directory: apps/android
+
+      - name: Build the core AAR
+        env:
+          VERSION: ${{ steps.parse.outputs.version }}
+        run: scripts/build-core.sh "$VERSION"
+      - name: Unit tests
+        run: ./gradlew --no-daemon --console=plain :core:testDebugUnitTest :app:testDebugUnitTest
+
+      - name: Build and sign the bundle
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE }}
+          ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_UPLOAD_KEYSTORE_FILE: ${{ runner.temp }}/upload.p12
+          VERSION: ${{ steps.parse.outputs.version }}
+          CODE: ${{ steps.parse.outputs.code }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$ANDROID_UPLOAD_KEYSTORE_PASSWORD" ]; then
+            echo "::error::The upload key secrets are not set"
+            exit 1
+          fi
+          trap 'rm -f "$ANDROID_UPLOAD_KEYSTORE_FILE"' EXIT
+          (umask 077; base64 -d <<< "$KEYSTORE_BASE64" > "$ANDROID_UPLOAD_KEYSTORE_FILE")
+          ./gradlew --no-daemon --console=plain :app:bundleRelease \
+            "-PappVersionName=$VERSION" "-PappVersionCode=$CODE"
+          mkdir -p dist
+          cp app/build/outputs/bundle/release/app-release.aab "dist/sp2p-$VERSION-$CODE.aab"
+          # jarsigner exits 0 for an unsigned file, so check what it says.
+          OUT="$(jarsigner -verify "dist/sp2p-$VERSION-$CODE.aab")"
+          grep '^jar verified' <<< "$OUT"
+
+      - name: Keep the signed bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sp2p-android-${{ steps.parse.outputs.version }}-${{ steps.parse.outputs.code }}
+          path: apps/android/dist/*.aab
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload to the internal testing track
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          # Play accepts only "draft" until the app's first release is reviewed.
+          RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}
+          VERSION: ${{ steps.parse.outputs.version }}
+          CODE: ${{ steps.parse.outputs.code }}
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          FASTLANE_HIDE_CHANGELOG: "1"
+        run: |
+          if [ -z "$SUPPLY_JSON_KEY_DATA" ]; then
+            echo "Built $VERSION ($CODE). Not uploaded: PLAY_SERVICE_ACCOUNT_JSON is not set." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bundle exec fastlane supply \
+            --package_name io.zyno.sp2p --track internal --release_status "$RELEASE_STATUS" \
+            --aab "$PWD/dist/sp2p-$VERSION-$CODE.aab" --version_name "$VERSION" \
+            --skip_upload_metadata true --skip_upload_changelogs true \
+            --skip_upload_images true --skip_upload_screenshots true
+          echo "Uploaded $VERSION ($CODE) to internal testing as $RELEASE_STATUS." >> "$GITHUB_STEP_SUMMARY"

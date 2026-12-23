@@ -76,6 +76,25 @@ Limitations and release notes:
 - Play Console: the app needs the foreground-service declaration for the
   `dataSync` type (Policy > App content) before a release can ship.
 
+## Play releases
+
+Push an `android-vX.Y.Z[-suffix]` tag on main. `android-release.yml` runs the unit
+tests, builds a bundle signed with the upload key and uploads it to the internal
+testing track; it never promotes a release. The bundle is also kept as an
+artifact for 14 days. `versionCode` is the workflow run number plus 1000.
+
+Settings on the `release` environment (its tag rules must allow `android-v*`):
+
+| Name | What |
+|---|---|
+| `ANDROID_UPLOAD_KEYSTORE` | Base64 PKCS#12 keystore with the upload key, alias `upload` |
+| `ANDROID_UPLOAD_KEYSTORE_PASSWORD` | Its password |
+| `PLAY_SERVICE_ACCOUNT_JSON` | Key of SP2P's own service account, with testing-track access to this app only. Unset: the upload is skipped |
+| `PLAY_RELEASE_STATUS` (variable) | `draft` by default, the only status Play accepts until the app is first reviewed. Then `completed` |
+
+Upload the first bundle by hand in Play Console; the API can't do it. Google holds
+the app signing key (Play App Signing), so a lost upload key can be reset.
+
 ## App Links (https://sp2p.io/r#code)
 
 `AndroidManifest.xml` has an `android:autoVerify="true"` filter for `https://${appLinkHost}/r` (exact
