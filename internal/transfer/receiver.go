@@ -93,7 +93,9 @@ func (recv *Receiver) Receive(ctx context.Context, w io.Writer, onProgress func(
 	go func() {
 		select {
 		case <-ctx.Done():
-			if recv.deadliner != nil {
+			// A Session unblocks its own callers, and needs the transport for a
+			// moment longer to tell the peer about the cancel.
+			if _, ok := recv.frw.(*Session); !ok && recv.deadliner != nil {
 				recv.deadliner.SetDeadline(time.Now())
 			}
 		case <-done:
@@ -157,7 +159,7 @@ func (recv *Receiver) Receive(ctx context.Context, w io.Writer, onProgress func(
 			continue // silently discard; Touch() already called above
 
 		case MsgCancel:
-			return nil, fmt.Errorf("peer cancelled transfer")
+			return nil, peerCancelError(data)
 
 		case MsgData:
 			// Decompress if compression is enabled.
@@ -280,7 +282,7 @@ func (recv *Receiver) Receive(ctx context.Context, w io.Writer, onProgress func(
 			if err := json.Unmarshal(data, &te); err != nil {
 				return nil, fmt.Errorf("sender error (malformed): %s", string(data))
 			}
-			return nil, fmt.Errorf("sender error: %s", te.Message)
+			return nil, fmt.Errorf("%w: sender error: %s", ErrPeerFailed, te.Message)
 
 		default:
 			return nil, fmt.Errorf("unexpected message type: 0x%02x", msgType)

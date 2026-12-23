@@ -911,6 +911,11 @@ func TestErrorCodes(t *testing.T) {
 		{conn.ErrRelayNotAllowed, CodeRelayDenied},
 		{conn.ErrPeerDeclinedRelay, CodePeerDeclined},
 		{conn.ErrPeerLeft, CodePeerLeft},
+		{fmt.Errorf("reading frame: %w", transfer.ErrPeerLost), CodePeerLeft},
+		{transfer.ErrPeerCancelled, CodePeerCancelled},
+		{transfer.ErrPeerFailed, CodePeerFailed},
+		{fmt.Errorf("%w: peer error: write failed: no space left on device", transfer.ErrPeerFailed), CodePeerFailed},
+		{fmt.Errorf("%w: peer error: receiver declined the transfer", transfer.ErrPeerFailed), CodePeerDeclined},
 		{conn.ErrSignalingLost, CodeNetwork},
 		{fmt.Errorf("x: %w", crypto.ErrKeyConfirmation), CodeWrongCode},
 		{crypto.ErrCandidateAuth, CodeWrongCode},
@@ -1453,7 +1458,7 @@ func TestWrongCodeFailsFast(t *testing.T) {
 
 func TestEveryCodeHasAMessage(t *testing.T) {
 	for _, code := range []string{CodeInvalidLink, CodeInvalidRequest, CodeSenderOffline, CodePreviewUnavailable,
-		CodePreviewInvalid, CodeLinkExpired, CodeLinkClosed, CodeDeclined, CodePeerDeclined, CodePeerLeft,
+		CodePreviewInvalid, CodeLinkExpired, CodeLinkClosed, CodeDeclined, CodePeerDeclined, CodePeerLeft, CodePeerCancelled, CodePeerFailed,
 		CodeWrongCode, CodeTransferDetailsChange, CodeRelayDenied, CodeTooLarge, CodeCancelled, CodeNetwork,
 		CodeStorage, CodeProtocol, CodeInternal} {
 		m, ok := messages[code]

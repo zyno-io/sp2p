@@ -424,7 +424,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		case err := <-outputDone:
 			return err
 		case <-ctx.Done():
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
 	}
 
@@ -456,6 +456,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 	case meta = <-metaCh:
 	case res := <-errCh:
 		// Receiver failed before sending metadata.
+		transfer.WriteCancel(frw, transfer.CancelError) // no-op if the peer ended it
 		if res.err != nil {
 			h.OnError(res.err.Error())
 			return nil, res.err
@@ -464,8 +465,9 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		return nil, fmt.Errorf("transfer completed without metadata")
 	case <-ctx.Done():
 		// Close the pipe so the receiver goroutine unblocks and exits.
-		pr.CloseWithError(ctx.Err())
-		return nil, ctx.Err()
+		// The cause says whether the peer canceled or was lost.
+		pr.CloseWithError(context.Cause(ctx))
+		return nil, context.Cause(ctx)
 	}
 
 	// Let an approving handler veto the transfer before anything is created
@@ -502,6 +504,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig, h Handler) (*ReceiveResult,
 		// Single file: write to temp file.
 		tmpFile, ferr := os.CreateTemp(outDir, "sp2p-recv-*")
 		if ferr != nil {
+			transfer.WriteCancel(frw, transfer.CancelError)
 			pr.CloseWithError(ferr)
 			return nil, fmt.Errorf("creating temp file: %w", ferr)
 		}

@@ -70,6 +70,7 @@ type MultiStream struct {
 
 	closeOnce   sync.Once
 	asyncWriter *asyncMultiWriter // exclusively owned by Session's write dispatcher
+	dropQueued  atomic.Bool       // aborting: skip queued data so the cancel is next
 }
 
 type controlFrame struct {
@@ -475,7 +476,7 @@ func (ms *MultiStream) readLoop(ctx context.Context, streamIdx int) {
 			default:
 			}
 			ms.readCancel()
-			ms.reassembly.abort(fmt.Errorf("peer cancelled transfer"))
+			ms.reassembly.abort(peerCancelError(data))
 			return
 		}
 

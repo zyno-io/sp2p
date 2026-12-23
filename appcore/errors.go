@@ -14,6 +14,7 @@ import (
 	"github.com/zyno-io/sp2p/internal/crypto"
 	"github.com/zyno-io/sp2p/internal/flow"
 	"github.com/zyno-io/sp2p/internal/signal"
+	"github.com/zyno-io/sp2p/internal/transfer"
 )
 
 // Stable error codes, returned by ErrorCode and passed to Listener.OnError.
@@ -28,7 +29,9 @@ const (
 	CodeDeclined              = "declined" // the local user declined (approval or relay)
 	CodePeerDeclined          = "peer_declined"
 	CodePeerLeft              = "peer_left"
-	CodeWrongCode             = "wrong_code" // key confirmation or candidate authentication failed
+	CodePeerCancelled         = "peer_cancelled"
+	CodePeerFailed            = "peer_failed" // the other side stopped after an error of its own
+	CodeWrongCode             = "wrong_code"  // key confirmation or candidate authentication failed
 	CodeTransferDetailsChange = "transfer_details_changed"
 	CodeRelayDenied           = "relay_denied"
 	CodeTooLarge              = "too_large"
@@ -53,6 +56,8 @@ var messages = map[string]string{
 	CodeDeclined:              "You declined the transfer.",
 	CodePeerDeclined:          "The other side declined.",
 	CodePeerLeft:              "The other side disconnected.",
+	CodePeerCancelled:         "The other side cancelled the transfer.",
+	CodePeerFailed:            "The other side had a problem and stopped the transfer.",
 	CodeWrongCode:             "The code doesn't match. Check the link.",
 	CodeTransferDetailsChange: "The incoming transfer doesn't match the preview, so it was stopped.",
 	CodeRelayDenied:           "No direct connection was possible and the relay wasn't allowed.",
@@ -173,6 +178,8 @@ func classify(err error) string {
 	var ne net.Error
 	msg := err.Error()
 	switch {
+	case errors.Is(err, transfer.ErrPeerCancelled):
+		return CodePeerCancelled
 	case errors.Is(err, flow.ErrSenderOffline):
 		return CodeSenderOffline
 	case errors.Is(err, flow.ErrPreviewUnavailable):
@@ -203,7 +210,7 @@ func classify(err error) string {
 		return CodeRelayDenied
 	case errors.Is(err, flow.ErrMetadataRejected):
 		return CodeDeclined
-	case errors.Is(err, conn.ErrPeerLeft):
+	case errors.Is(err, conn.ErrPeerLeft), errors.Is(err, transfer.ErrPeerLost):
 		return CodePeerLeft
 	case errors.Is(err, crypto.ErrKeyConfirmation), errors.Is(err, crypto.ErrCandidateAuth):
 		return CodeWrongCode
@@ -216,13 +223,17 @@ func classify(err error) string {
 		// (peer or connection loss), not a local Cancel, which mapError
 		// handles first.
 		return CodeNetwork
-	case strings.Contains(msg, "receiver declined the transfer"), strings.Contains(msg, "peer cancelled transfer"):
+	case strings.Contains(msg, "receiver declined the transfer"):
 		return CodePeerDeclined
 	case strings.Contains(msg, "exceeds receive limit"):
 		return CodeTooLarge
 	case strings.Contains(msg, "exceeds declared size"), strings.Contains(msg, "verification mismatch"),
 		strings.Contains(msg, "integrity check failed"):
 		return CodeProtocol
+	case errors.Is(err, transfer.ErrPeerFailed):
+		// After the checks above: a decline and a failed verification also
+		// arrive as errors from the peer, and have codes of their own.
+		return CodePeerFailed
 	case strings.HasPrefix(msg, "fetch preview:"):
 		// Preview HTTP failures (429, 5xx, transport errors).
 		return CodeNetwork
