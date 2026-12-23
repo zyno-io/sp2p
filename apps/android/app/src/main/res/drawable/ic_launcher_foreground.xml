@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: MIT -->
+<!-- The arrows of web/favicon.svg, scaled so its 32 units fill the 72dp visible area. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Two peers joined by a line. -->
-    <path android:fillColor="#FFFFFF" android:pathData="M36,54m-11,0a11,11 0,1 1,22 0a11,11 0,1 1,-22 0" />
-    <path android:fillColor="#FFFFFF" android:pathData="M72,54m-11,0a11,11 0,1 1,22 0a11,11 0,1 1,-22 0" />
-    <path android:fillColor="#FFFFFF" android:pathData="M44,51h20v6h-20z" />
+    <group android:translateX="18" android:translateY="18" android:scaleX="2.25" android:scaleY="2.25">
+        <path android:strokeColor="#ECECF0" android:strokeWidth="2.6" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M8.2,11.8H23.8M19.3,7.3L23.8,11.8L19.3,16.3" />
+        <path android:strokeColor="#7C74FF" android:strokeWidth="2.6" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M23.8,20.2H8.2M12.7,15.7L8.2,20.2L12.7,24.7" />
+    </group>
 </vector>
