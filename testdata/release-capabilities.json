@@ -15,5 +15,6 @@
   "0.8.2": { "protocol": 3, "webrtcLanes": 8 },
   "0.9.0": { "protocol": 3, "webrtcLanes": 8 },
   "0.10.0": { "protocol": 3, "webrtcLanes": 8 },
-  "0.10.1": { "protocol": 3, "webrtcLanes": 8 }
+  "0.10.1": { "protocol": 3, "webrtcLanes": 8 },
+  "0.10.2": { "protocol": 3, "webrtcLanes": 8 }
 }

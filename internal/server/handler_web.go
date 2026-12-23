@@ -92,7 +92,13 @@ func (h *WebHandler) injectHTMLPlaceholders(data []byte) []byte {
 	}
 	s = strings.ReplaceAll(s, "{{SP2P_DESKTOP_ASSET_DARWIN}}", html.EscapeString(dmg))
 	s = strings.ReplaceAll(s, "{{SP2P_DESKTOP_ASSET_WINDOWS}}", html.EscapeString(exe))
-	s = strings.ReplaceAll(s, "{{SP2P_ANDROID_PACKAGE}}", html.EscapeString(h.appLinks.AndroidPackage))
+	// The page links to Google Play when it has a package, so leave it out until
+	// the app is public there. App Links work without it.
+	pkg := ""
+	if h.appLinks.AndroidListed {
+		pkg = h.appLinks.AndroidPackage
+	}
+	s = strings.ReplaceAll(s, "{{SP2P_ANDROID_PACKAGE}}", html.EscapeString(pkg))
 	return []byte(s)
 }
 

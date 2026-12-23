@@ -18,6 +18,7 @@ type AppLinksConfig struct {
 	AppleAppClipIDs   []string // "TEAMID.bundle.id.Clip" values for appclips
 	AppleAppStoreID   string   // numeric App Store ID, enables the Smart App Banner
 	AndroidPackage    string   // Android application ID
+	AndroidListed     bool     // the app is public on Google Play: link to it on /r
 	AndroidCertSHA256 []string // signing certificate fingerprints, "AA:BB:..." (32 bytes)
 }
 
@@ -70,6 +71,9 @@ func (c *AppLinksConfig) normalize() error {
 		if !certFingerprintRegex.MatchString(fp) {
 			return fmt.Errorf("invalid android cert SHA-256 fingerprint %q: expected 32 colon-separated uppercase hex bytes (AA:BB:...)", fp)
 		}
+	}
+	if c.AndroidListed && c.AndroidPackage == "" {
+		return fmt.Errorf("an android play listing needs an android package")
 	}
 	if len(c.AndroidCertSHA256) > 0 && c.AndroidPackage == "" {
 		return fmt.Errorf("android cert fingerprints require an android package")

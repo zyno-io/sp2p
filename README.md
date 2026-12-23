@@ -499,7 +499,8 @@ When TLS is active and `-addr` is not set, the server listens on `:443`.
 | `-apple-app-ids` | `SP2P_APPLE_APP_IDS` | | Comma-separated Apple app IDs (`TEAMID.bundle`) for Universal Links; empty serves 404 |
 | `-apple-appclip-ids` | `SP2P_APPLE_APPCLIP_IDS` | | Comma-separated App Clip IDs for the association file |
 | `-apple-app-store-id` | `SP2P_APPLE_APP_STORE_ID` | | Numeric App Store ID; enables the iOS Smart App Banner and an App Store link on `/r` |
-| `-android-package` | `SP2P_ANDROID_PACKAGE` | | Android package name for App Links (also the Google Play link on `/r`) |
+| `-android-package` | `SP2P_ANDROID_PACKAGE` | | Android package name for App Links |
+| `-android-play-listing` | `SP2P_ANDROID_PLAY_LISTING` | `false` | The app is public on Google Play: show the Google Play link and "Open in app" on `/r` |
 | `-android-cert-sha256` | `SP2P_ANDROID_CERT_SHA256` | | Comma-separated signing-certificate SHA-256 fingerprints (32 colon-separated uppercase hex bytes) |
 | | `SP2P_RESUME_KEY` | | Base64 32-byte key for resume tokens; overrides `<config-dir>/resume.key` (no flag) |
 | | `SP2P_RESUME_KEY_PREV` | | Previous key, still accepted for verification during rotation (no flag) |
@@ -515,7 +516,7 @@ When TLS is active and `-addr` is not set, the server listens on `:443`.
 The native apps can claim your server's `/r` links. This is off unless you configure it, and `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json` answer 404 until you do.
 
 - **Apple**: set `-apple-app-ids` (and `-apple-appclip-ids` for a Clip) to your `TEAMID.bundle` IDs. The app needs the Associated Domains entitlement `applinks:<your host>`. Set `-apple-app-store-id` to add a Smart App Banner and App Store link.
-- **Android**: set `-android-package` and `-android-cert-sha256` to the app's signing certificate fingerprint(s). The app's intent filter must use `android:autoVerify="true"` for your host.
+- **Android**: set `-android-package` and `-android-cert-sha256` to the app's signing certificate fingerprint(s). The app's intent filter must use `android:autoVerify="true"` for your host. Visitors see nothing about the app until you also set `-android-play-listing`.
 - **Cloudflare**: Bot Fight Mode must not challenge `/.well-known/*`. Apple's and Google's verifiers cannot solve a challenge, so skip it for that path (a WAF skip rule) and serve the files without redirects.
 - **Verify**: `swcutil dl -d <your host>` on macOS, and `adb shell pm verify-app-links --re-verify <package>` then `adb shell pm get-app-links <package>` on Android.
 
