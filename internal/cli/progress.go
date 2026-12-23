@@ -259,6 +259,21 @@ func (p *Progress) Stop() {
 	}
 }
 
+// Fail ends the display before the caller prints err on its own line. A frame
+// that says the same as err is erased, so the message appears once.
+func (p *Progress) Fail(err error) {
+	p.Stop()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.phase == PhaseError && p.errMsg == terminalText(err.Error()) {
+		p.clearEphemeral()
+	} else if p.lastLines > 0 {
+		fmt.Fprintln(p.out)
+		p.lastLines = 0
+	}
+	p.paused = true // a tick already under way must not draw again
+}
+
 // ShowCode stores the transfer code and base URL. The share info will be
 // rendered as part of the ephemeral display during PhaseRegistered so that
 // toggling the QR code can cleanly replace it.

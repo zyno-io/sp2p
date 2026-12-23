@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -139,4 +140,30 @@ func (s *progressScreen) String() string {
 		buf.WriteByte('\n')
 	}
 	return buf.String()
+}
+
+func TestFailShowsAnErrorOnce(t *testing.T) {
+	for _, tc := range []struct{ shown, returned, want string }{
+		{"the other side cancelled the transfer", "the other side cancelled the transfer", ""},
+		{"Sender disconnected", "peer disconnected", "  Error: Sender disconnected\n"},
+		{"", "context canceled", "\n"},
+	} {
+		var out bytes.Buffer
+		p := NewProgress(&out, false, false)
+		p.SetPhase(PhaseKeyExchange)
+		if tc.shown != "" {
+			p.SetError(tc.shown)
+		}
+		p.Fail(errors.New(tc.returned))
+		got := out.String()
+		if i := strings.LastIndex(got, ansiClearLine); i >= 0 {
+			got = got[i+len(ansiClearLine):]
+		}
+		if tc.shown == "" {
+			got = got[len(got)-1:]
+		}
+		if got != tc.want {
+			t.Errorf("shown %q, returned %q: last line %q, want %q", tc.shown, tc.returned, got, tc.want)
+		}
+	}
 }

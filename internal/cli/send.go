@@ -44,6 +44,7 @@ func Send(ctx context.Context, cfg SendConfig) error {
 
 	meta, reader, cleanup, err := flow.PrepareInput(cfg.Paths, cfg.Name, cfg.StreamArchive)
 	if err != nil {
+		progress.Fail(err)
 		return err
 	}
 	defer cleanup()
@@ -55,7 +56,7 @@ func Send(ctx context.Context, cfg SendConfig) error {
 		}
 	}()
 
-	return flow.Send(ctx, flow.SendConfig{
+	err = flow.Send(ctx, flow.SendConfig{
 		ServerURL:     cfg.ServerURL,
 		BaseURL:       cfg.BaseURL,
 		Meta:          meta,
@@ -67,6 +68,10 @@ func Send(ctx context.Context, cfg SendConfig) error {
 		Transport:     cfg.Transport,
 		Parallel:      cfg.Parallel,
 	}, handler)
+	if err != nil {
+		progress.Fail(err)
+	}
+	return err
 }
 
 func sendMachine(ctx context.Context, cfg SendConfig) error {
