@@ -16,6 +16,7 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 - Cancelling a transfer now tells the other side. It used to see a dropped connection, reported as "Something went wrong" or a network problem depending on timing; it now says the other side cancelled. This works in both directions, over TCP and WebRTC, and an older peer understands it too. If the other side fails, for example because its disk is full, you are told so. A connection that drops without a cancel is reported as the other side disconnecting.
 - The command line no longer prints an error twice on one line.
+- A transfer with the right code could occasionally fail with "Key confirmation failed — wrong code?" when the other side ran a version before 0.10.0: that version could lose its server connection just as the two sides connected directly, and this side then dropped the direct connection. It is now kept. "Wrong code" is now reported only when the code really is wrong.
 
 ## [0.10.2] - 2026-12-22
 
