@@ -60,6 +60,9 @@ jobs:
           scripts/build-core.sh "ci-${GITHUB_SHA::8}" | tee aar-sizes.txt
       - name: Build, unit tests, record screenshots
         run: ./gradlew --no-daemon --console=plain :app:assembleDebug :core:testDebugUnitTest :app:recordRoborazziDebug
+      # Shrunk by R8 and unsigned: what android-release.yml ships, minus the signature.
+      - name: Build the release bundle
+        run: ./gradlew --no-daemon --console=plain :app:bundleRelease
       - name: Upload screenshots
         id: shots
         if: always()

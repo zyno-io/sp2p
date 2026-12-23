@@ -7,3 +7,7 @@ local.properties
 captures/
 # Built by scripts/build-core.sh
 core/libs/*.aar
+/dist/
+/.bundle/
+/vendor/
+/fastlane/report.xml

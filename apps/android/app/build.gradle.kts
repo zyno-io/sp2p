@@ -17,15 +17,30 @@ android {
         applicationId = "io.zyno.sp2p"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // Release builds pass both (android-release.yml).
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 1
+        versionName = (project.findProperty("appVersionName") as String?) ?: "0.1.0"
         // The one host whose https /r links this app claims (verified App Links). Forks: change it here
         // or pass -PappLinkHost=example.com. Must match the server's /.well-known/assetlinks.json.
         manifestPlaceholders["appLinkHost"] = (project.findProperty("appLinkHost") as String?) ?: "sp2p.io"
     }
 
+    // The upload key, set by android-release.yml. Without it a release build is unsigned.
+    val uploadKeystore: String? = System.getenv("ANDROID_UPLOAD_KEYSTORE_FILE")
+    signingConfigs {
+        if (!uploadKeystore.isNullOrEmpty()) {
+            create("upload") {
+                storeFile = file(uploadKeystore)
+                storePassword = System.getenv("ANDROID_UPLOAD_KEYSTORE_PASSWORD")
+                keyAlias = "upload"
+                keyPassword = System.getenv("ANDROID_UPLOAD_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("upload")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
