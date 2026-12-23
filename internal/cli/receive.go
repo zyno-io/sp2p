@@ -52,6 +52,7 @@ func Receive(ctx context.Context, cfg ReceiveConfig) error {
 
 	result, err := flow.Receive(ctx, flowCfg, &cliHandler{progress: progress})
 	if err != nil {
+		progress.Fail(err)
 		return err
 	}
 

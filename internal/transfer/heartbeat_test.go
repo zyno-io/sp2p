@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -193,7 +194,7 @@ func TestReceiverHandlesCancelDuringTransfer(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from cancel, got nil")
 	}
-	if err.Error() != "peer cancelled transfer" {
+	if !errors.Is(err, ErrPeerCancelled) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -238,7 +239,7 @@ func TestSenderHandlesCancelDuringWaitForComplete(t *testing.T) {
 	if senderErr == nil {
 		t.Fatal("expected error from cancel, got nil")
 	}
-	if senderErr.Error() != "peer cancelled transfer" {
+	if !errors.Is(senderErr, ErrPeerCancelled) {
 		t.Fatalf("unexpected error: %v", senderErr)
 	}
 }

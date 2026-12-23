@@ -220,9 +220,9 @@ func WriteError(frw FrameReadWriter, message string) error {
 
 // Errors for a transfer the peer ended.
 var (
-	ErrPeerCancelled = errors.New("peer cancelled transfer")
-	ErrPeerFailed    = errors.New("peer stopped the transfer after an error")
-	ErrPeerLost      = errors.New("connection to peer lost") // ended without a cancel
+	ErrPeerCancelled = errors.New("the other side cancelled the transfer")
+	ErrPeerFailed    = errors.New("the other side had a problem and stopped the transfer")
+	ErrPeerLost      = errors.New("the other side disconnected") // ended without a cancel
 )
 
 // peerReadError marks a read error that means the connection ended, as opposed

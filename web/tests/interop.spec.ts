@@ -1,10 +1,10 @@
 import { spawn } from "child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { createHash } from "node:crypto";
 import { test, expect } from "./fixtures";
-import { flushDiagnostics, trackCLIForDiagnostics, trackForDiagnostics } from "./helpers";
+import { flushDiagnostics, trackCLIForDiagnostics, trackForDiagnostics, watchCLI } from "./helpers";
 
 test.afterEach(async ({}, testInfo) => { await flushDiagnostics(testInfo); });
 
@@ -401,3 +401,43 @@ test("browser sender → CLI receiver transfers a file", async ({
     receiver.kill();
   }
 });
+
+// ── Cancelling ──────────────────────────────────────────────────────────────
+
+for (const cliRole of ["sender", "receiver"] as const) {
+  test(`browser says so when the CLI ${cliRole} cancels`, async ({ page, cliBin, wsUrl }) => {
+    test.skip(process.platform === "win32", "Windows cannot send the CLI an interrupt");
+    trackForDiagnostics(page, "browser");
+    const tmpDir = mkdtempSync(join(tmpdir(), "sp2p-pw-cancel-"));
+    const env = { ...process.env, SP2P_SERVER: wsUrl, SP2P_URL: "http://localhost:18090" };
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    let cli: ReturnType<typeof spawn> | undefined;
+    try {
+      if (cliRole === "sender") {
+        // Standard input that never ends, so the transfer cannot finish first.
+        cli = spawn(cliBin, ["send", "-format", "json", "-"], { env });
+        cli.stdin?.on("error", () => {});
+        cli.stdin?.write(Buffer.alloc(1 << 20));
+        const watch = watchCLI(cli);
+        trackCLIForDiagnostics(watch, "sender");
+        await page.goto(`/r#${await watch.code}`);
+        await maybeConfirmBrowserDownload(page);
+      } else {
+        const file = join(tmpDir, "big.bin");
+        writeFileSync(file, "");
+        truncateSync(file, 4 * 1024 ** 3); // sparse; far more than is sent before the cancel
+        await page.goto("/");
+        await page.locator(".file-input").setInputFiles(file);
+        const code = await extractCodeFromShareUrl(page);
+        cli = spawn(cliBin, ["receive", "-format", "json", "-output", tmpDir, code], { env });
+        trackCLIForDiagnostics(watchCLI(cli), "receiver");
+      }
+      await expect(page.locator(".step-transfer")).toHaveClass(/step-active/, { timeout: 30_000 });
+      cli.kill("SIGINT");
+      await expect(page.locator(".error-message")).toHaveText("The other side cancelled the transfer.");
+    } finally {
+      cli?.kill("SIGKILL");
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+}

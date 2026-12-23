@@ -200,7 +200,7 @@ func (recv *Receiver) Receive(ctx context.Context, w io.Writer, onProgress func(
 			recv.chunkCount++
 			if credits, ok := recv.frw.(interface{ ConsumeData() error }); ok {
 				if err := credits.ConsumeData(); err != nil {
-					return nil, fmt.Errorf("returning receiver credit: %w", err)
+					return nil, recv.wrapCtxErr(ctx, fmt.Errorf("returning receiver credit: %w", err))
 				}
 			}
 			if onProgress != nil {
