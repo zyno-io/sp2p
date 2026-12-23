@@ -3,6 +3,8 @@
 import type { Api, AppInfo, LinkState, TransferState } from "./api";
 import { describe, formatDuration, formatExpiry, formatSize, percent } from "./format";
 import { drawQR } from "./qr";
+import { isFinishing, methodLabel, secondsLeft, stepDetail, stepStatus, stepTitle, STEPS } from "./steps";
+import type { StepStatus } from "./steps";
 
 export interface Ctx {
   api: Api;
@@ -32,7 +34,7 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 ): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (className) e.className = className;
-  if (text !== undefined) e.textContent = text;
+  if (text !== undefined) e.appendChild(document.createTextNode(text));
   return e;
 }
 
@@ -90,10 +92,35 @@ function verifyBlock(code: string, compact: boolean): HTMLElement {
   return v;
 }
 
-function methodLabel(method: string): string {
-  if (method === "tcp") return "Direct TCP";
-  if (method === "webrtc") return "WebRTC";
-  return "";
+const SPOKEN: Record<StepStatus, string> = {
+  pending: "not started",
+  active: "in progress",
+  done: "done",
+  error: "failed",
+};
+
+function stepRow(status: StepStatus, title: string, detail: string): HTMLElement {
+  const row = el("li", `step step-${status}`);
+  row.appendChild(el("span", "step-title", title));
+  row.appendChild(el("span", "sr-only", ` (${SPOKEN[status]})`));
+  if (detail) row.appendChild(el("span", "step-detail", detail));
+  return row;
+}
+
+// stepList shows every stage, with the verification code under the key
+// exchange that produced it.
+function stepList(t: TransferState): HTMLElement {
+  const list = el("ol", "step-list");
+  for (const step of STEPS) {
+    const status = stepStatus(step, t);
+    const row = stepRow(status, stepTitle(step, t, status), stepDetail(step, t, status));
+    if (step === "keys" && t.verifyCode && t.status !== "failed") {
+      row.appendChild(verifyBlock(t.verifyCode, true));
+      row.appendChild(el("span", "step-detail", "Check that this code matches on the other side."));
+    }
+    list.appendChild(row);
+  }
+  return list;
 }
 
 // ─── Link cards (receive, before accept) ───────────────────────────
@@ -194,27 +221,18 @@ export function renderTransfer(t: TransferState, ctx: Ctx): HTMLElement {
   const meta = describe(t.size, t.isFolder, t.fileCount);
 
   switch (t.status) {
-    case "preparing": {
+    case "preparing":
+    case "connecting":
+    case "transferring": {
       const c = card("card-transfer");
-      c.appendChild(
-        header(kicker, t.fileCount > 0 ? `Preparing ${t.fileCount} items…` : "Preparing…", t.name),
-      );
+      c.appendChild(header(kicker, t.name || "Connecting…", meta));
+      c.appendChild(stepList(t));
+      if (t.status === "transferring") c.appendChild(progressBlock(t));
       c.appendChild(actions(button("Cancel", "plain", cancel)));
       return c;
     }
     case "waiting":
       return renderWaiting(t, ctx, meta);
-    case "connecting": {
-      const c = card("card-transfer");
-      const peer = t.peerType ? `Connected to ${t.peerType}` : "Connecting…";
-      c.appendChild(header(kicker, t.name || peer, [peer, meta].filter(Boolean).join(" · ")));
-      if (t.verifyCode) {
-        c.appendChild(verifyBlock(t.verifyCode, false));
-        c.appendChild(el("p", "status-text", "Check that this code matches on the other side."));
-      }
-      c.appendChild(actions(button("Cancel", "plain", cancel)));
-      return c;
-    }
     case "approval": {
       const c = card("card-transfer confirm-card");
       const a = t.approval;
@@ -254,10 +272,8 @@ export function renderTransfer(t: TransferState, ctx: Ctx): HTMLElement {
       );
       return c;
     }
-    case "transferring":
-      return renderProgress(t, ctx, kicker, meta, cancel);
     case "done":
-      return renderDone(t, ctx, meta, dismiss);
+      return renderDone(t, ctx, dismiss);
     default: {
       // failed or cancelled
       const c = card("card-transfer card-failed");
@@ -266,6 +282,7 @@ export function renderTransfer(t: TransferState, ctx: Ctx): HTMLElement {
         c.appendChild(el("p", "status-text", "Cancelled."));
       } else {
         c.appendChild(errorBlock(t.errorMessage, t.errorDetail));
+        if (t.status === "failed") c.appendChild(stepList(t));
       }
       c.appendChild(actions(button("Dismiss", "plain", dismiss)));
       return c;
@@ -315,9 +332,16 @@ function renderWaiting(t: TransferState, ctx: Ctx, meta: string): HTMLElement {
   };
   box.addEventListener("click", copy);
   side.appendChild(box);
-  side.appendChild(el("p", "status-text", "Waiting for the receiver. Keep SP2P open."));
   const expires = formatExpiry(t.expiresMs);
-  if (expires) side.appendChild(el("p", "status-text", `The link expires ${expires}.`));
+  const waiting = el("ol", "step-list");
+  waiting.appendChild(
+    stepRow(
+      "active",
+      "Waiting for the receiver",
+      `Keep SP2P open.${expires ? ` The link expires ${expires}.` : ""}`,
+    ),
+  );
+  side.appendChild(waiting);
   if (t.rearm) {
     const n = el(
       "p",
@@ -339,59 +363,101 @@ function renderWaiting(t: TransferState, ctx: Ctx, meta: string): HTMLElement {
   return c;
 }
 
-function renderProgress(
-  t: TransferState,
-  ctx: Ctx,
-  kicker: string,
-  meta: string,
-  cancel: () => void,
-): HTMLElement {
-  void ctx;
-  const c = card("card-transfer");
-  const head = header(kicker, t.name, meta);
-  const badge = methodLabel(t.method);
-  if (badge) head.appendChild(el("span", "method-badge", badge));
-  if (t.relayed) head.appendChild(el("span", "method-badge method-badge-relayed", "Relayed"));
-  c.appendChild(head);
+// progressBlock always has the same elements (empty when unknown), so a
+// running card can be updated in place; see patchCard.
+function progressBlock(t: TransferState): HTMLElement {
+  const box = el("div", "progress-block");
+  const known = t.total > 0;
+  const pct = percent(t.done, t.total);
+  const left = isFinishing(t) ? 0 : secondsLeft(t);
+  const speed = isFinishing(t) || t.speedBps <= 0 ? "" : `${formatSize(t.speedBps)}/s`;
 
-  const total = t.total > 0 ? t.total : t.size;
-  const pct = percent(t.done, total);
+  const top = el("div", "progress-row");
+  top.appendChild(el("span", "progress-pct", known ? `${pct}%` : ""));
+  top.appendChild(el("span", "progress-info", left > 0 ? `${formatDuration(left * 1000)} left` : ""));
+  box.appendChild(top);
+
   const bar = el("div", "progress-bar");
   bar.setAttribute("role", "progressbar");
-  bar.setAttribute("aria-valuemin", "0");
-  bar.setAttribute("aria-valuemax", "100");
-  bar.setAttribute("aria-valuenow", String(pct));
+  bar.setAttribute("aria-label", "Transfer progress");
+  if (known) {
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", "100");
+    bar.setAttribute("aria-valuenow", String(pct));
+  }
   const fill = el("div", "progress-bar-fill");
-  fill.style.width = `${pct}%`; // CSSOM, allowed under style-src 'self'
+  fill.style.width = known ? `${pct}%` : "100%"; // CSSOM, allowed under style-src 'self'
   bar.appendChild(fill);
-  c.appendChild(bar);
-  c.appendChild(
-    el(
-      "p",
-      "progress-info",
-      total > 0 ? `${formatSize(t.done)} of ${formatSize(total)} · ${pct}%` : formatSize(t.done),
-    ),
+  box.appendChild(bar);
+
+  const bottom = el("div", "progress-row");
+  bottom.appendChild(
+    el("span", "progress-info", known ? `${formatSize(t.done)} of ${formatSize(t.total)}` : formatSize(t.done)),
   );
-  if (t.verifyCode) c.appendChild(verifyBlock(t.verifyCode, true));
-  c.appendChild(actions(button("Cancel", "plain", cancel)));
-  return c;
+  bottom.appendChild(el("span", "progress-info", speed));
+  box.appendChild(bottom);
+  return box;
 }
 
-function renderDone(t: TransferState, ctx: Ctx, meta: string, dismiss: () => void): HTMLElement {
+// patchCard updates a running card to match next, keeping its elements.
+// Progress arrives about ten times a second: replacing the card each time would
+// restart its animations and drop a click on Cancel that spans an update. It
+// returns false, changing nothing, when the two differ in structure.
+export function patchCard(node: HTMLElement, next: HTMLElement): boolean {
+  if (!sameShape(node, next)) return false;
+  patch(node, next);
+  return true;
+}
+
+function sameShape(a: Node, b: Node): boolean {
+  if (a.nodeName !== b.nodeName || a.childNodes.length !== b.childNodes.length) return false;
+  return [...a.childNodes].every((c, i) => sameShape(c, b.childNodes[i]));
+}
+
+function patch(a: Node, b: Node): void {
+  if (a.nodeType === Node.TEXT_NODE) {
+    if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;
+    return;
+  }
+  if (a instanceof HTMLElement && b instanceof HTMLElement) {
+    if (a.className !== b.className) a.className = b.className;
+    if (a.style.width !== b.style.width) a.style.width = b.style.width;
+    const now = b.getAttribute("aria-valuenow");
+    if (now !== null && a.getAttribute("aria-valuenow") !== now) a.setAttribute("aria-valuenow", now);
+  }
+  a.childNodes.forEach((c, i) => patch(c, b.childNodes[i]));
+}
+
+// summary lists what a finished transfer moved, how fast and over which route.
+function summary(t: TransferState): HTMLElement {
+  const list = el("dl", "summary");
+  const row = (label: string, value: string) => {
+    if (!value) return;
+    list.appendChild(el("dt", undefined, label));
+    list.appendChild(el("dd", undefined, value));
+  };
+  const method = methodLabel(t.method);
+  row("Size", describe(t.done > 0 ? t.done : t.size, t.isFolder, t.fileCount));
+  if (t.durationMs > 0) {
+    row("Time", formatDuration(t.durationMs));
+    if (t.done > 0) row("Average speed", `${formatSize(Math.floor((t.done * 1000) / t.durationMs))}/s`);
+  }
+  row("Connection", method && `${t.relayed ? "Relayed" : "Direct"} · ${method}`);
+  return list;
+}
+
+function renderDone(t: TransferState, ctx: Ctx, dismiss: () => void): HTMLElement {
   const c = card("card-transfer complete-card");
   c.appendChild(el("div", "complete-check", "✓"));
   if (t.kind === "send") {
-    const detail = [t.size >= 0 ? formatSize(t.size) : "", t.durationMs > 0 ? `in ${formatDuration(t.durationMs)}` : ""]
-      .filter(Boolean)
-      .join(" ");
     c.appendChild(el("h2", "complete-title", `Sent ${t.name}`));
-    if (detail) c.appendChild(el("p", "complete-name", `(${detail})`));
+    c.appendChild(summary(t));
     c.appendChild(actions(button("Dismiss", "plain", dismiss)));
     return c;
   }
   c.appendChild(el("h2", "complete-title", `Saved ${t.name}`));
   if (t.savedPath) c.appendChild(el("p", "complete-name", t.savedPath));
-  if (meta) c.appendChild(el("p", "complete-stats", meta));
+  c.appendChild(summary(t));
   const label = ctx.info.platform === "windows" ? "Show in Explorer" : "Show in Finder";
   c.appendChild(
     actions(

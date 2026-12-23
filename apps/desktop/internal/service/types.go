@@ -110,6 +110,10 @@ type TransferState struct {
 	Kind         string    `json:"kind"`
 	Status       string    `json:"status"`
 	Phase        string    `json:"phase"`
+	Step         string    `json:"step"`        // stage in progress: "server", "peer", "keys", "route" or "data"; earlier ones are done
+	TCPState     string    `json:"tcpState"`    // "", "trying", "connected", "failed" or "skipped"
+	WebRTCState  string    `json:"webrtcState"` // same values
+	SpeedBps     int64     `json:"speedBps"`    // bytes per second over the last few seconds; 0 if unknown
 	Signaling    string    `json:"signaling"`
 	ShareURL     string    `json:"shareUrl"`  // sends only
 	ExpiresMs    int64     `json:"expiresMs"` // sends only: when the link expires (Unix ms, local clock); 0 if unknown

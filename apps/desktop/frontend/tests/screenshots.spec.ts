@@ -25,6 +25,9 @@ const STATES = [
   "18-update-ready",
   "19-update-ready-busy",
   "20-update-failed",
+  "21-receive-connecting",
+  "22-send-verifying",
+  "23-error-connection",
 ];
 const THEMES = ["light", "dark"] as const;
 

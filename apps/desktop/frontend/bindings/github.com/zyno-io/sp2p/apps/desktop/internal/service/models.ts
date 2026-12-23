@@ -150,6 +150,26 @@ export interface TransferState {
     "kind": string;
     "status": string;
     "phase": string;
+
+    /**
+     * stage in progress: "server", "peer", "keys", "route" or "data"; earlier ones are done
+     */
+    "step": string;
+
+    /**
+     * "", "trying", "connected", "failed" or "skipped"
+     */
+    "tcpState": string;
+
+    /**
+     * same values
+     */
+    "webrtcState": string;
+
+    /**
+     * bytes per second over the last few seconds; 0 if unknown
+     */
+    "speedBps": number;
     "signaling": string;
 
     /**
