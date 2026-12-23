@@ -58,6 +58,11 @@ func (ms *MultiStream) writeSessionFrame(ctx context.Context, kind byte, data []
 							w.queuedBytes[index].Add(-int64(len(job.data)))
 							continue
 						}
+						if job.kind == MsgData && ms.dropQueued.Load() {
+							w.queuedBytes[index].Add(-int64(len(job.data)))
+							job.done <- nil
+							continue
+						}
 						err := write(ms.streams[index], job.kind, job.data)
 						w.queuedBytes[index].Add(-int64(len(job.data)))
 						job.done <- err

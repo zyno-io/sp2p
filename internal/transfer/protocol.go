@@ -5,8 +5,11 @@ package transfer
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"syscall"
 	"time"
 )
 
@@ -213,6 +216,33 @@ func WriteError(frw FrameReadWriter, message string) error {
 		return err
 	}
 	return frw.WriteFrame(MsgError, data)
+}
+
+// Errors for a transfer the peer ended.
+var (
+	ErrPeerCancelled = errors.New("peer cancelled transfer")
+	ErrPeerFailed    = errors.New("peer stopped the transfer after an error")
+	ErrPeerLost      = errors.New("connection to peer lost") // ended without a cancel
+)
+
+// peerReadError marks a read error that means the connection ended, as opposed
+// to a frame that arrived but was invalid.
+func peerReadError(err error) error {
+	var ne net.Error
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.As(err, &ne) {
+		return fmt.Errorf("%w: %w", ErrPeerLost, err)
+	}
+	return err
+}
+
+// peerCancelError returns the error for a received cancel frame's payload.
+func peerCancelError(data []byte) error {
+	if len(data) > 0 && data[0] == CancelError {
+		return ErrPeerFailed
+	}
+	return ErrPeerCancelled
 }
 
 func WriteCancel(frw FrameReadWriter, reason byte) error {

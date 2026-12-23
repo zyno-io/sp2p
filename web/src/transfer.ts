@@ -32,6 +32,10 @@ type Frame = { msgType: number; data: Uint8Array };
 export const CANCEL_USER_ABORT = 0x01;
 export const CANCEL_ERROR = 0x02;
 
+// Shown to the user as they are, with the same wording as the apps.
+export const PEER_CANCELLED = "The other side cancelled the transfer.";
+export const PEER_FAILED = "The other side had a problem and stopped the transfer.";
+
 export const MAX_CHUNK_SIZE = 256 * 1024;
 // Smaller browser-originated chunks keep receive progress responsive on slow
 // links while the protocol limit remains compatible with existing peers.
@@ -463,7 +467,7 @@ export class DataChannelTransport {
             log("receive window granted: 64 × 64 KiB (4 MiB)");
             continue;
           }
-          if (frame.msgType === MSG_CANCEL) throw new Error("Peer cancelled transfer");
+          if (frame.msgType === MSG_CANCEL) throw new Error(frame.data[0] === CANCEL_ERROR ? PEER_FAILED : PEER_CANCELLED);
           if (frame.msgType === MSG_ERROR) {
             const peerError = JSON.parse(new TextDecoder().decode(frame.data));
             throw new Error(`Peer error: ${peerError.message}`);

@@ -181,7 +181,9 @@ func (s *Sender) Send(ctx context.Context, r io.Reader, onProgress func(bytesSen
 	go func() {
 		select {
 		case <-ctx.Done():
-			if s.deadliner != nil {
+			// A Session unblocks its own callers, and needs the transport for a
+			// moment longer to tell the peer about the cancel.
+			if _, ok := s.frw.(*Session); !ok && s.deadliner != nil {
 				s.deadliner.SetDeadline(time.Now())
 			}
 			closeReader()
@@ -523,7 +525,7 @@ func (s *Sender) Send(ctx context.Context, r io.Reader, onProgress func(bytesSen
 			continue
 		}
 		if msgType == MsgCancel {
-			return fmt.Errorf("peer cancelled transfer")
+			return peerCancelError(data)
 		}
 		break
 	}
@@ -557,7 +559,7 @@ func (s *Sender) Send(ctx context.Context, r io.Reader, onProgress func(bytesSen
 		if err := json.Unmarshal(data, &te); err != nil {
 			return fmt.Errorf("receiver error (malformed): %s", string(data))
 		}
-		return fmt.Errorf("receiver error: %s", te.Message)
+		return fmt.Errorf("%w: receiver error: %s", ErrPeerFailed, te.Message)
 	default:
 		return fmt.Errorf("unexpected message type: 0x%02x", msgType)
 	}

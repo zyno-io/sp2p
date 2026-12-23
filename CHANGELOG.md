@@ -6,6 +6,10 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+### Fixed
+
+- Cancelling a transfer now tells the other side. It used to see a dropped connection, reported as "Something went wrong" or a network problem depending on timing; it now says the other side cancelled. This works in both directions, over TCP and WebRTC, and an older peer understands it too. If the other side fails, for example because its disk is full, you are told so. A connection that drops without a cancel is reported as the other side disconnecting.
+
 ## [0.10.2] - 2026-12-22
 
 ### Changed
