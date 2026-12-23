@@ -283,7 +283,9 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 			}
 			attemptCtx := relayWatch.AttemptContext(ctx)
 			aest, err = conn.Establish(attemptCtx, connCfg)
-			if relayWatch.PeerLeft() {
+			// With a connection in hand, a closed signaling connection on the
+			// other side does not matter: see conn.RelayWatch.AttemptContext.
+			if err != nil && relayWatch.PeerLeft() {
 				closeEstablishResult(aest)
 				aest = nil
 				ah.OnError("Receiver disconnected")
@@ -342,10 +344,9 @@ func Send(ctx context.Context, cfg SendConfig, h Handler) error {
 			// Key confirmation.
 			ah.OnVerbose("performing key confirmation over P2P channel")
 			if err := crypto.SendConfirmation(ctx, aest.Conn, akeys, akp.Public, arecv, true); err != nil {
-				ah.OnError("Key confirmation failed — wrong code?")
 				closeEstablishResult(aest)
 				aest = nil
-				return err
+				return reportConfirmationErr(ctx, ah, err, "Receiver")
 			}
 			kp, keys, receiverPub, protocol = akp, akeys, arecv, aproto
 			peerParallelTCP, peerParallelWebRTC = aTCP, aWRTC

@@ -340,11 +340,28 @@ func processSignaling(ctx context.Context, sigClient *signal.Client, pc *webrtc.
 		return nil
 	}
 
+	// The server closes the socket right after reporting that the peer left.
+	// The data channel may still be about to open; the caller's context bounds
+	// the wait (see RelayWatch.AttemptContext).
+	signalingEnded := func(err error) error {
+		select {
+		case <-sigClient.PeerLeftCh():
+		default:
+			return err
+		}
+		select {
+		case <-dcReady:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
 	for {
 		select {
 		case env := <-sigClient.Incoming:
 			if env == nil {
-				return fmt.Errorf("signaling connection lost")
+				return signalingEnded(fmt.Errorf("signaling connection lost"))
 			}
 			switch env.Type {
 			case signal.TypeOffer:
@@ -435,7 +452,7 @@ func processSignaling(ctx context.Context, sigClient *signal.Client, pc *webrtc.
 			return nil
 
 		case <-sigClient.Done():
-			return fmt.Errorf("signaling connection closed")
+			return signalingEnded(fmt.Errorf("signaling connection closed"))
 
 		case <-ctx.Done():
 			return ctx.Err()

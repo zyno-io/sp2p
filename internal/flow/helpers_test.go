@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/zyno-io/sp2p/internal/conn"
+	"github.com/zyno-io/sp2p/internal/crypto"
 	"github.com/zyno-io/sp2p/internal/signal"
 	"github.com/zyno-io/sp2p/internal/transfer"
 )
@@ -612,5 +613,34 @@ func TestPrepareInput_MIMEType(t *testing.T) {
 
 	if meta.Type != "image/png" {
 		t.Errorf("type = %q, want image/png", meta.Type)
+	}
+}
+
+// Only a real mismatch is a wrong code; a lost connection says so.
+func TestReportConfirmationErr(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name     string
+		ctx      context.Context
+		err      error
+		want     string
+		wantLeft bool
+	}{
+		{"mismatch", context.Background(), crypto.ErrKeyConfirmation, "Key confirmation failed — wrong code?", false},
+		{"dropped", context.Background(), io.EOF, "Sender disconnected", true},
+		{"silent", context.Background(), context.DeadlineExceeded, "Sender did not respond", false},
+		{"cancelled here", cancelled, context.Canceled, "", false},
+	} {
+		h := &relayRoleTestHandler{errs: make(chan string, 1)}
+		err := reportConfirmationErr(tc.ctx, h, tc.err, "Sender")
+		got := ""
+		select {
+		case got = <-h.errs:
+		default:
+		}
+		if got != tc.want || !errors.Is(err, tc.err) || errors.Is(err, conn.ErrPeerLeft) != tc.wantLeft {
+			t.Errorf("%s: message %q, error %v", tc.name, got, err)
+		}
 	}
 }

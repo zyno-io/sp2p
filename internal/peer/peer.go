@@ -484,7 +484,7 @@ func establish(ctx context.Context, client *signal.Client, relayWatch *conn.Rela
 
 	attemptCtx := relayWatch.AttemptContext(ctx)
 	result, err := conn.Establish(attemptCtx, connCfg)
-	if relayWatch.PeerLeft() {
+	if err != nil && relayWatch.PeerLeft() {
 		closeEstablishResult(result)
 		return nil, fmt.Errorf("peer disconnected")
 	}

@@ -431,6 +431,8 @@ func TestRetryWithRelay_DeclineDuringAttempt2(t *testing.T) {
 // ── Case 7: peer-left during attempt 2 ──────────────────────────────────────
 
 func TestRetryWithRelay_PeerLeftDuringAttempt2(t *testing.T) {
+	defer func(d time.Duration) { peerLeftGrace = d }(peerLeftGrace)
+	peerLeftGrace = 300 * time.Millisecond
 	h := newRelayHub(t)
 	w := WatchRelay(h.client)
 	defer w.Close()
@@ -650,14 +652,20 @@ func TestRelayWatch_AttemptContextCancelsOnRelayDenied(t *testing.T) {
 }
 
 func TestRelayWatch_AttemptContextCancelsOnPeerLeft(t *testing.T) {
+	defer func(d time.Duration) { peerLeftGrace = d }(peerLeftGrace)
+	peerLeftGrace = 300 * time.Millisecond
 	h := newRelayHub(t)
 	w := WatchRelay(h.client)
 	defer w.Close()
 
 	attemptCtx := w.AttemptContext(context.Background())
+	start := time.Now()
 	h.send(signal.TypePeerLeft, struct{}{})
 	select {
 	case <-attemptCtx.Done():
+		if d := time.Since(start); d < peerLeftGrace {
+			t.Fatalf("AttemptContext canceled after %v, before the grace", d)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("AttemptContext was not canceled by peer-left")
 	}
@@ -823,4 +831,69 @@ func waitForCondition(t *testing.T, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("condition never became true")
+}
+
+// The real server closes this side's socket right after reporting that the
+// peer left. That must not cut the grace short.
+func TestRelayWatch_PeerLeftThenCloseKeepsGrace(t *testing.T) {
+	defer func(d time.Duration) { peerLeftGrace = d }(peerLeftGrace)
+	peerLeftGrace = 300 * time.Millisecond
+	for range 20 { // both events are often ready at once
+		h := newRelayHub(t)
+		w := WatchRelay(h.client)
+		attempt2 := w.attemptContext(context.Background(), nil, w.lostCh)
+		start := time.Now()
+		h.send(signal.TypePeerLeft, struct{}{})
+		h.closeConn()
+		select {
+		case <-attempt2.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("attempt 2 was not canceled")
+		}
+		if d := time.Since(start); d < peerLeftGrace {
+			t.Fatalf("attempt 2 canceled after %v, before the grace", d)
+		}
+		if err := w.Err(); !errors.Is(err, ErrPeerLeft) {
+			t.Fatalf("Err = %v, want ErrPeerLeft", err)
+		}
+		w.Close()
+	}
+}
+
+// WebRTC setup survives the same sequence until the data channel opens or the
+// attempt's context ends; plain signaling loss still fails it at once.
+func TestProcessSignaling_PeerLeftThenClose(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		left, opens bool
+	}{{"opens", true, true}, {"never opens", true, false}, {"signaling lost", false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRelayHub(t)
+			w := WatchRelay(h.client) // takes peer-left off Incoming, as in a real attempt
+			defer w.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+			defer cancel()
+			ready := make(chan struct{})
+			start := time.Now()
+			done := make(chan error, 1)
+			go func() { done <- processSignaling(ctx, h.client, nil, false, ready, nil) }()
+			if tc.left {
+				h.send(signal.TypePeerLeft, struct{}{})
+			}
+			h.closeConn()
+			if tc.opens {
+				time.Sleep(150 * time.Millisecond)
+				close(ready)
+			}
+			err := <-done
+			switch {
+			case tc.opens && err != nil:
+				t.Fatalf("error = %v, want none", err)
+			case tc.left && !tc.opens && !errors.Is(err, context.DeadlineExceeded):
+				t.Fatalf("error = %v, want the context's", err)
+			case !tc.left && (err == nil || time.Since(start) > 300*time.Millisecond):
+				t.Fatalf("error = %v after %v, want an immediate failure", err, time.Since(start))
+			}
+		})
+	}
 }
