@@ -165,7 +165,11 @@ the URL) and an App Store link on the receive page.
 .BI \-android\-package " name"
 Android application ID for
 .IR /.well-known/assetlinks.json .
-Also used for the Google Play link on the receive page.
+.TP
+.B \-android\-play\-listing
+The app is public on Google Play: show the Google Play link and "Open in app"
+on the receive page. Needs
+.BR \-android\-package .
 .TP
 .BI \-android\-cert\-sha256 " fingerprints"
 Comma-separated SHA-256 signing certificate fingerprints, each 32
@@ -202,6 +206,7 @@ Flag	Variable
 \-apple\-app\-store\-id	SP2P_APPLE_APP_STORE_ID
 \-android\-package	SP2P_ANDROID_PACKAGE
 \-android\-cert\-sha256	SP2P_ANDROID_CERT_SHA256
+\-android\-play\-listing	SP2P_ANDROID_PLAY_LISTING
 .TE
 .PP
 Two variables have no flag:

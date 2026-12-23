@@ -176,6 +176,7 @@ func TestAppLinksValidation(t *testing.T) {
 		"fingerprint 33 bytes":   {AndroidPackage: testAndroid, AndroidCertSHA256: []string{testCertFP + ":00"}},
 		"fingerprint second bad": {AndroidPackage: testAndroid, AndroidCertSHA256: []string{testCertFP, "ZZ"}},
 		"bad package":            {AndroidPackage: "nodots"},
+		"listing, no package":    {AndroidListed: true},
 		"bad apple id":           {AppleAppIDs: []string{"io.zyno.sp2p"}},
 		"apple id short team":    {AppleAppIDs: []string{"ABC.io.zyno.sp2p"}},
 		"clip without app":       {AppleAppClipIDs: []string{testClipID}},
@@ -209,7 +210,13 @@ func TestWebHandlerSmartBanner(t *testing.T) {
 		t.Fatalf("banner must be absent when unset: %s", got)
 	}
 
-	h.SetAppLinks(AppLinksConfig{AppleAppStoreID: "1234567890", AndroidPackage: testAndroid})
+	// A package alone (App Links for test builds) must not advertise the app.
+	h.SetAppLinks(AppLinksConfig{AndroidPackage: testAndroid, AndroidCertSHA256: []string{testCertFP}})
+	if got := string(h.injectHTMLPlaceholders([]byte(page))); strings.Contains(got, testAndroid) {
+		t.Fatalf("unlisted app shown on the page: %s", got)
+	}
+
+	h.SetAppLinks(AppLinksConfig{AppleAppStoreID: "1234567890", AndroidPackage: testAndroid, AndroidListed: true})
 	got := string(h.injectHTMLPlaceholders([]byte(page)))
 	if !strings.Contains(got, `<meta name="apple-itunes-app" content="app-id=1234567890">`) {
 		t.Fatalf("missing banner: %s", got)

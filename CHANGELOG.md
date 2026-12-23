@@ -6,6 +6,10 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+### Changed
+
+- The receive page links to Google Play only when the server runs with the new `-android-play-listing` flag (`SP2P_ANDROID_PLAY_LISTING`). Before, setting `-android-package` for App Links was enough, which showed a dead link while the app was not public.
+
 ## [0.10.1] - 2026-12-22
 
 ### Added

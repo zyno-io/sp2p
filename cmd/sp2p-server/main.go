@@ -52,6 +52,7 @@ func main() {
 	appleAppClipIDs := flag.String("apple-appclip-ids", envOr("SP2P_APPLE_APPCLIP_IDS", ""), "comma-separated Apple App Clip IDs for the association file (env: SP2P_APPLE_APPCLIP_IDS)")
 	appleAppStoreID := flag.String("apple-app-store-id", envOr("SP2P_APPLE_APP_STORE_ID", ""), "numeric App Store ID; enables the iOS Smart App Banner and App Store link (env: SP2P_APPLE_APP_STORE_ID)")
 	androidPackage := flag.String("android-package", envOr("SP2P_ANDROID_PACKAGE", ""), "Android package name for /.well-known/assetlinks.json App Links (env: SP2P_ANDROID_PACKAGE)")
+	androidListed := flag.Bool("android-play-listing", envBool("SP2P_ANDROID_PLAY_LISTING"), "the Android app is public on Google Play: link to it on the receive page (env: SP2P_ANDROID_PLAY_LISTING)")
 	androidCertSHA256 := flag.String("android-cert-sha256", envOr("SP2P_ANDROID_CERT_SHA256", ""), "comma-separated SHA-256 signing certificate fingerprints, 32 colon-separated uppercase hex bytes (env: SP2P_ANDROID_CERT_SHA256)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "Usage: sp2p-server [flags]\n\nResume tokens are signed with <config-dir>/resume.key (created on first start).\nSP2P_RESUME_KEY (base64, 32 bytes) overrides the key file; SP2P_RESUME_KEY_PREV\nstill accepts tokens signed by a previous key.\n\nFlags:\n")
@@ -184,6 +185,7 @@ func main() {
 			AppleAppClipIDs:   splitList(*appleAppClipIDs),
 			AppleAppStoreID:   *appleAppStoreID,
 			AndroidPackage:    *androidPackage,
+			AndroidListed:     *androidListed,
 			AndroidCertSHA256: splitList(*androidCertSHA256),
 		},
 	})
