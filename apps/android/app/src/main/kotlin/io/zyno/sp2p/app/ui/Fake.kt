@@ -11,6 +11,8 @@ import io.zyno.sp2p.app.state.LinkUi
 import io.zyno.sp2p.app.state.RearmUi
 import io.zyno.sp2p.app.state.SAVE_TO_APP
 import io.zyno.sp2p.app.state.Status
+import io.zyno.sp2p.app.state.Step
+import io.zyno.sp2p.app.state.TransferRate
 import io.zyno.sp2p.app.state.TransferUi
 import io.zyno.sp2p.app.state.UiState
 import java.time.ZoneOffset
@@ -34,7 +36,7 @@ enum class FakeState(val id: String, val state: UiState) {
                 kind = Kind.Send, status = Status.Waiting, name = "design-assets", size = 412 * MIB,
                 isFolder = true, fileCount = 24, shareUrl = FakeData.SHARE_URL,
                 expiresMs = FakeData.NOW_MS + 24 * 60 * 60_000 - 60_000,
-                rearm = RearmUi(1, 3),
+                rearm = RearmUi(1, 3), step = Step.Peer,
             ),
         ),
     ),
@@ -44,7 +46,8 @@ enum class FakeState(val id: String, val state: UiState) {
         UiState.Transfer(
             TransferUi(
                 kind = Kind.Send, status = Status.Connecting, name = "design-assets", size = 412 * MIB,
-                isFolder = true, fileCount = 24, peerType = "browser", verifyCode = "a3f81c07",
+                isFolder = true, fileCount = 24, peerType = "browser", verifyCode = "a3f81c07", step = Step.Route,
+                attempts = mapOf("tcp" to "trying", "webrtc" to "trying"),
             ),
         ),
     ),
@@ -75,7 +78,7 @@ enum class FakeState(val id: String, val state: UiState) {
         UiState.Transfer(
             TransferUi(
                 kind = Kind.Receive, status = Status.Relay, name = "design-assets", size = 1536 * MIB,
-                isFolder = true, fileCount = 48,
+                isFolder = true, fileCount = 48, step = Step.Route,
             ),
         ),
     ),
@@ -85,8 +88,9 @@ enum class FakeState(val id: String, val state: UiState) {
         UiState.Transfer(
             TransferUi(
                 kind = Kind.Receive, status = Status.Transferring, name = "design-assets", size = 1536 * MIB,
-                isFolder = true, fileCount = 48, peerType = "app", verifyCode = "5be20d94", method = "tcp",
-                done = 640 * MIB, total = 1536 * MIB,
+                isFolder = true, fileCount = 48, peerType = "cli", verifyCode = "5be20d94", method = "tcp",
+                done = 640 * MIB, total = 1536 * MIB, step = Step.Data,
+                rate = TransferRate(bytesPerSecond = 11.4 * MIB),
             ),
         ),
     ),
@@ -96,7 +100,7 @@ enum class FakeState(val id: String, val state: UiState) {
         UiState.Transfer(
             TransferUi(
                 kind = Kind.Receive, status = Status.Done, name = "design-assets", size = 1536 * MIB,
-                isFolder = true, fileCount = 48, done = 1536 * MIB, total = 1536 * MIB, durationMs = 52_000,
+                isFolder = true, fileCount = 48, done = 1536 * MIB, total = 1536 * MIB, durationMs = 52_000, method = "webrtc", step = Step.Data,
                 savedPath = "Android/data/io.zyno.sp2p/files/Received/design-assets",
             ),
         ),
@@ -107,7 +111,7 @@ enum class FakeState(val id: String, val state: UiState) {
         UiState.Transfer(
             TransferUi(
                 kind = Kind.Receive, status = Status.Done, name = "invoice-2026-11.pdf", size = (2.4 * MIB).toLong(),
-                fileCount = 1, done = (2.4 * MIB).toLong(), total = (2.4 * MIB).toLong(), durationMs = 3_000,
+                fileCount = 1, done = (2.4 * MIB).toLong(), total = (2.4 * MIB).toLong(), durationMs = 3_000, method = "tcp", step = Step.Data,
                 savedUri = "content://media/external/downloads/1042", savedWhere = "Downloads › invoice-2026-11.pdf",
                 savedMime = "application/pdf",
             ),
@@ -119,7 +123,7 @@ enum class FakeState(val id: String, val state: UiState) {
         UiState.Transfer(
             TransferUi(
                 kind = Kind.Receive, status = Status.Done, name = "design-assets", size = 412 * MIB,
-                isFolder = true, fileCount = 24, done = 412 * MIB, total = 412 * MIB, durationMs = 19_000,
+                isFolder = true, fileCount = 24, done = 412 * MIB, total = 412 * MIB, durationMs = 19_000, method = "webrtc", step = Step.Data,
                 savedPath = "Android/data/io.zyno.sp2p/files/Received/design-assets",
             ),
         ),
@@ -146,6 +150,51 @@ enum class FakeState(val id: String, val state: UiState) {
             ),
         ),
     ),
+
+    ReceiveConnecting(
+        "13-receive-connecting",
+        UiState.Transfer(
+            TransferUi(
+                kind = Kind.Receive, status = Status.Connecting, name = "design-assets", size = 1536 * MIB,
+                isFolder = true, fileCount = 48, step = Step.Peer,
+            ),
+        ),
+    ),
+
+    SendVerifying(
+        "14-send-verifying",
+        UiState.Transfer(
+            TransferUi(
+                kind = Kind.Send, status = Status.Transferring, name = "design-assets", size = 412 * MIB,
+                isFolder = true, fileCount = 24, peerType = "cli", verifyCode = "a3f81c07", method = "tcp",
+                done = 412 * MIB, total = 412 * MIB, step = Step.Data,
+            ),
+        ),
+    ),
+
+    SendDone(
+        "15-send-done",
+        UiState.Transfer(
+            TransferUi(
+                kind = Kind.Send, status = Status.Done, name = "design-assets", size = 412 * MIB,
+                isFolder = true, fileCount = 24, method = "webrtc", relayed = true,
+                done = 412 * MIB, durationMs = 96_000, step = Step.Data,
+            ),
+        ),
+    ),
+
+    ErrorConnection(
+        "16-error-connection",
+        UiState.Transfer(
+            TransferUi(
+                kind = Kind.Receive, status = Status.Failed, name = "design-assets", size = 1536 * MIB,
+                isFolder = true, fileCount = 48, peerType = "browser", step = Step.Route,
+                attempts = mapOf("tcp" to "failed", "webrtc" to "failed"),
+                errorMessage = "Couldn't connect to the other device.",
+                errorDetail = "all connection methods failed",
+            ),
+        ),
+    ),
     ;
 
     companion object {
@@ -169,5 +218,5 @@ object FakeData {
     const val NOW_MS = 1_797_422_400_000L
     const val SHARE_URL = "https://sp2p.io/r#k7m2p9xq-3kTMd92mB1x0Qw7RZeYh5A"
     val info = AppInfo(version = "0.1.0", server = "sp2p.io")
-    val clock = Clock({ NOW_MS }, ZoneOffset.UTC, Locale.US)
+    val clock = Clock({ NOW_MS }, ZoneOffset.UTC, Locale.US, animate = false)
 }

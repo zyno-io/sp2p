@@ -24,6 +24,8 @@ fun formatSize(bytes: Long): String {
     return "$text ${UNITS[i]}"
 }
 
+fun formatSpeed(bytesPerSecond: Double): String = "${formatSize(bytesPerSecond.toLong())}/s"
+
 fun percent(done: Long, total: Long): Int =
     if (total <= 0) 0 else ((done.toDouble() / total) * 100).toInt().coerceIn(0, 100)
 

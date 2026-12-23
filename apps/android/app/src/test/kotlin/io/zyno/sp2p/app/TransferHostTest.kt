@@ -258,4 +258,15 @@ class TransferHostTest {
         assertEquals("", host.state.value?.savedUri)
         assertEquals(Kind.Send, host.state.value?.kind)
     }
+
+    @Test
+    fun unreadableFileFailsBeforeTheCoreStarts() {
+        val host = host(mutableListOf())
+        host.startSend(listOf(Uri.parse("content://missing.provider/file")))
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (host.state.value?.status != Status.Failed && System.nanoTime() < deadline) Thread.sleep(20)
+        val t = host.state.value!!
+        assertEquals(Status.Failed, t.status)
+        assertFalse(t.started, "the card must not blame the server connection")
+    }
 }

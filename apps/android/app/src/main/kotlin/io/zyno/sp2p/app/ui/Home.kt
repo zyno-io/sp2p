@@ -40,8 +40,8 @@ private fun SendCard(actions: Actions) {
     SectionCard {
         CardHeader("Send", "Share files", "End-to-end encrypted, even if relayed.")
         ButtonRow {
-            PrimaryButton("Photos & videos", actions::pickPhotos, Modifier.weight(1f))
-            PlainButton("Files…", actions::pickFiles, Modifier.weight(1f))
+            PrimaryButton("Photos & videos", actions::pickPhotos)
+            PlainButton("Files…", actions::pickFiles)
         }
     }
 }
@@ -79,12 +79,12 @@ private fun ReceiveCard(error: String, actions: Actions) {
             supportingText = if (error.isNotEmpty()) ({ Text(error) }) else null,
         )
         ButtonRow {
-            PrimaryButton("Open", open, Modifier.weight(1f))
+            PrimaryButton("Open", open)
             // The clipboard is read only here, on this tap.
             PlainButton("Paste", {
                 val pasted = readClipboardText(context)
                 if (pasted.isNotEmpty()) actions.openLink(pasted)
-            }, Modifier.weight(1f))
+            })
         }
     }
 }

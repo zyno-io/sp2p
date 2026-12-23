@@ -5,6 +5,7 @@ package io.zyno.sp2p.app.state
 import android.app.Application
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import io.zyno.sp2p.app.BuildConfig
 import io.zyno.sp2p.app.keepalive.KeepAlive
 import io.zyno.sp2p.app.keepalive.TransferBridge
@@ -108,6 +109,7 @@ class TransferHost(
                 TransferUi(
                     kind = Kind.Receive, status = Status.Connecting, name = spec?.name.orEmpty(),
                     size = spec?.size ?: -1, isFolder = spec?.isFolder ?: false, fileCount = spec?.fileCount ?: 0,
+                    started = false,
                 ),
             )
         }
@@ -163,7 +165,7 @@ class TransferHost(
         if (uris.isEmpty()) return
         val my = synchronized(lock) {
             if (busy) return
-            begin(TransferUi(kind = Kind.Send, status = Status.Preparing, fileCount = uris.size.toLong()))
+            begin(TransferUi(kind = Kind.Send, status = Status.Preparing, fileCount = uris.size.toLong(), started = false))
         }
         startJob = scope.launch(Dispatchers.IO) {
             val resolver = app.contentResolver
@@ -175,6 +177,7 @@ class TransferHost(
                 _state.update { cur ->
                     if (gen != my) cur
                     else cur?.copy(
+                        started = true,
                         name = if (entries.size == 1) entries[0].name else "${entries.size} files",
                         size = entries.sumOf { it.size },
                         isFolder = entries.size > 1,
@@ -246,7 +249,8 @@ class TransferHost(
                     }
                     // Publish or delete the pending Downloads item before the UI sees the result.
                     val ev = if (session != null) withContext(Dispatchers.IO) { session.onEvent(e) } else e
-                    _state.update { if (gen == my) it?.reduce(ev) else it }
+                    val now = SystemClock.elapsedRealtime()
+                    _state.update { if (gen == my) it?.reduce(ev, now) else it }
                     if (session != null && ev is Sp2pEvent.Complete) {
                         _state.update { if (gen == my) it?.let(session::markSaved) else it }
                     }
