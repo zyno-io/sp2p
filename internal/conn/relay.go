@@ -185,6 +185,11 @@ func (w *RelayWatch) run() {
 			// before recording signaling loss, so a decline that beat the
 			// disconnect on the wire is never reported as a lost connection.
 			w.drain()
+			select {
+			case <-w.client.PeerLeftCh(): // came first, but may lose the select above
+				w.setLeft()
+			default:
+			}
 			w.setLost()
 			return
 		case <-w.closeCh:
@@ -377,17 +382,54 @@ func (w *RelayWatch) Err() error {
 // so a caller whose parent context outlives the connection attempt (e.g.
 // the whole transfer, or context.Background()) does not leak this goroutine
 // for that long: it exits promptly once the caller's own defer runs.
+//
+// A peer-left cancels only after peerLeftGrace, see there.
 func (w *RelayWatch) AttemptContext(parent context.Context) context.Context {
+	return w.attemptContext(parent, w.retryCh, nil)
+}
+
+// peerLeftGrace is how long a running connection attempt continues after the
+// server says the peer left. That only means the peer's signaling connection
+// closed. Releases before v0.10.0 can close it by accident the moment they
+// select a connection (see signal.Client.Send), while this side is still
+// finishing the same one. Kept short: a re-arming sender's link is unavailable
+// until the attempt ends. A var for tests.
+var peerLeftGrace = time.Second
+
+// attemptContext returns a context canceled when parent is done, retry or lost
+// fires (either may be nil), the peer declines, the watch closes, or
+// peerLeftGrace after the peer leaves.
+func (w *RelayWatch) attemptContext(parent context.Context, retry, lost <-chan struct{}) context.Context {
 	ctx, cancel := context.WithCancel(parent)
 	go func() {
-		select {
-		case <-w.retryCh:
-		case <-w.declinedCh:
-		case <-w.leftCh:
-		case <-parent.Done():
-		case <-w.closeCh:
+		defer cancel()
+		left := w.leftCh
+		var grace <-chan time.Time
+		for {
+			select {
+			case <-left:
+				left = nil // closed channel: stop selecting on it
+				t := time.NewTimer(peerLeftGrace)
+				defer t.Stop()
+				grace = t.C
+				continue
+			case <-grace:
+			case <-retry:
+			case <-lost:
+				select {
+				case <-w.leftCh:
+					// The server closes this side's socket right after telling it
+					// that the peer left. The grace still applies.
+					lost = nil
+					continue
+				default:
+				}
+			case <-w.declinedCh:
+			case <-parent.Done():
+			case <-w.closeCh:
+			}
+			return
 		}
-		cancel()
 	}()
 	return ctx
 }
@@ -569,7 +611,7 @@ func RetryWithRelay(ctx context.Context, c *signal.Client, w *RelayWatch, cfg Co
 	if o.OnReset != nil {
 		o.OnReset()
 	}
-	attempt2Ctx := w.abortContext(ctx)
+	attempt2Ctx := w.attemptContext(ctx, nil, w.lostCh)
 	result, err := establish(attempt2Ctx, cfg)
 	if err != nil {
 		if wErr := w.Err(); wErr != nil {

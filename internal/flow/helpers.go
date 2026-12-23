@@ -16,6 +16,7 @@ import (
 
 	"github.com/zyno-io/sp2p/internal/archive"
 	"github.com/zyno-io/sp2p/internal/conn"
+	"github.com/zyno-io/sp2p/internal/crypto"
 	"github.com/zyno-io/sp2p/internal/fileutil"
 	"github.com/zyno-io/sp2p/internal/signal"
 	"github.com/zyno-io/sp2p/internal/transfer"
@@ -286,4 +287,21 @@ func prepareArchiveInput(ctx context.Context, paths []string, name string, strea
 	meta.Size = info.Size
 	meta.FileCount = info.FileCount
 	return meta, reader, func() { reader.Close() }, nil
+}
+
+// reportConfirmationErr tells the user why key confirmation failed. Only a
+// mismatch means a wrong code; anything else is the connection.
+func reportConfirmationErr(ctx context.Context, h Handler, err error, peerRole string) error {
+	switch {
+	case errors.Is(err, crypto.ErrKeyConfirmation):
+		h.OnError("Key confirmation failed — wrong code?")
+	case ctx.Err() != nil:
+		// Cancelled here.
+	case errors.Is(err, context.DeadlineExceeded):
+		h.OnError(peerRole + " did not respond")
+	default:
+		h.OnError(peerRole + " disconnected")
+		return fmt.Errorf("%w: %w", conn.ErrPeerLeft, err)
+	}
+	return err
 }

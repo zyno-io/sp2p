@@ -254,3 +254,33 @@ test("establishWebRTC's cleanup leaves other code's peer-left handler in place",
     (globalThis as any).RTCPeerConnection = originalPC;
   }
 });
+
+// An older CLI can lose its signaling connection as its side of the channel
+// opens; ours may still be about to.
+for (const opens of [true, false]) {
+  test(`peer-left during an attempt ${opens ? "does not stop a channel that then opens" : "ends it after a moment"}`, async () => {
+    const originalPC = (globalThis as any).RTCPeerConnection;
+    const channel: any = { binaryType: "", onopen: null, send() {}, close() {} };
+    (globalThis as any).RTCPeerConnection = class extends FakePeerConnection {
+      createDataChannel(): any { return channel; }
+    };
+    try {
+      const sig = new FakeSignal();
+      const start = Date.now();
+      const attempt = establishWebRTC(sig as any, true, undefined, undefined, 10_000);
+      attempt.catch(() => {});
+      sig.dispatch("peer-left");
+      if (opens) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        channel.onopen();
+        expect((await attempt).dc).toBe(channel);
+      } else {
+        await expect(attempt).rejects.toThrow("Peer disconnected");
+        expect(Date.now() - start).toBeGreaterThan(900);
+        expect(Date.now() - start).toBeLessThan(5000);
+      }
+    } finally {
+      (globalThis as any).RTCPeerConnection = originalPC;
+    }
+  });
+}

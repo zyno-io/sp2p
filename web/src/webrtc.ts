@@ -70,12 +70,16 @@ export function splitIceServers(
   return { stun, turn };
 }
 
+// How long an attempt continues after the peer's signaling connection closes.
+const PEER_LEFT_GRACE_MS = 1000;
+
 // Establish a WebRTC connection using the signaling client.
 // Only the provided rtcIceServers are used (caller controls STUN vs TURN inclusion).
 // abort, if given, rejects the attempt the instant it fires (used for a relay
 // retry's attempt 2, so a peer decline/leave/signaling-loss during it is
 // reported immediately instead of waiting out timeoutMs) — see
-// relay-consent.ts's RelayConsentWatch.exit.
+// relay-consent.ts's RelayConsentWatch.exit. A leave still gets
+// PEER_LEFT_GRACE_MS.
 export function establishWebRTC(
   sigClient: SignalClient,
   isSender: boolean,
@@ -154,6 +158,7 @@ export function establishWebRTC(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(leftTimer);
       finishGathering?.();
       for (const { type, fn } of ownHandlers) {
         sigClient.removeHandler(type, fn);
@@ -178,11 +183,17 @@ export function establishWebRTC(
     on("error", (env) => {
       rejectClean(new Error(env.payload?.message || "Signaling error"));
     });
-    on("peer-left", () => {
-      rejectClean(new Error("Peer disconnected"));
-    });
+    // This only means the peer's signaling connection closed. CLI releases
+    // before v0.10.0 can close it by accident the moment their side of the data
+    // channel opens, so give ours a moment to open too.
+    let leftTimer: ReturnType<typeof setTimeout> | undefined;
+    function onPeerLeft() {
+      leftTimer ??= setTimeout(() => rejectClean(new Error("Peer disconnected")), PEER_LEFT_GRACE_MS);
+    }
+    on("peer-left", onPeerLeft);
 
     function onAbort() {
+      if (sigClient.peerLeft) return onPeerLeft();
       rejectClean(new Error("Relay attempt aborted"));
     }
     if (abort) {

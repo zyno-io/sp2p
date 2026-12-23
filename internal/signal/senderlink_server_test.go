@@ -61,13 +61,29 @@ func TestSenderLink_ResumeAgainstRealServer(t *testing.T) {
 		}
 	}
 
-	rc, err := signal.Connect(ctx, wsURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rc.Close()
-	if err := rc.Send(ctx, signal.TypeJoin, signal.Join{Version: signal.ProtocolVersion, SessionID: w.SessionID, ClientType: signal.ClientTypeCLI}); err != nil {
-		t.Fatal(err)
+	// The server welcomes the sender back just before it finishes the resume.
+	// A receiver that joins in between is told to retry, as real ones do.
+	for {
+		rc, err := signal.Connect(ctx, wsURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rc.Close()
+		if err := rc.Send(ctx, signal.TypeJoin, signal.Join{Version: signal.ProtocolVersion, SessionID: w.SessionID, ClientType: signal.ClientTypeCLI}); err != nil {
+			t.Fatal(err)
+		}
+		env := <-rc.Incoming
+		if env == nil {
+			t.Fatal("receiver's connection closed")
+		}
+		if env.Type == signal.TypeWelcome {
+			break
+		}
+		var e signal.Error
+		if err := env.ParsePayload(&e); err != nil || e.Code != signal.ErrCodeSenderReconnecting {
+			t.Fatalf("join refused: %s %s", env.Type, env.Payload)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	select {
 	case r := <-done:
