@@ -79,7 +79,7 @@ The mobile apps don't ask for your location, contacts, camera, or microphone.
 | --- | --- |
 | Session state, IP addresses, and rate-limit counters on the server | In memory only, for the periods described above |
 | SP2P server logs (no IP addresses) | Until we next update the server, which replaces them |
-| TURN relay logs (may include IP addresses) | Until we replace the relay. There is no fixed schedule |
+| TURN relay logs (may include IP addresses) | Up to 30 days, then deleted automatically |
 | Service-wide totals (not linked to anyone) | Indefinitely |
 
 There is no account to delete, and we usually can't tell which log entries relate to you. To ask us to delete relay log entries, email us the approximate time of the transfer and the IP address you used, and we'll delete the entries we can match.
