@@ -354,5 +354,7 @@ body.desktop input, body.desktop code, body.desktop .dest-path {
   color: var(--ink-3);
 }
 .app-footer .footer-brand { font-size: 0.85rem; margin-right: 0; }
+.footer-link { padding: 0; border: 0; background: none; font: inherit; color: var(--ink-2); cursor: pointer; }
+.footer-link:hover { color: var(--ink); text-decoration: underline; }
 
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }

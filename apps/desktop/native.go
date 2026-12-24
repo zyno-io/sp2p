@@ -132,6 +132,12 @@ func (n *Native) OpenUpdate() {
 	}
 }
 
+// OpenPrivacy opens the privacy policy in the browser. It is always the public
+// service's page: the policy covers the app whichever server is the default.
+func (n *Native) OpenPrivacy() {
+	_ = n.app.Browser.OpenURL("https://sp2p.io/privacy")
+}
+
 // RestartToUpdate quits and relaunches into the update the updater has staged.
 // It returns "ok" (the app is quitting; OnShutdown applies the update),
 // "busy" (a transfer or share link is live) or "unavailable" (nothing ready).
