@@ -7,6 +7,7 @@ import (
 	"html"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -122,6 +123,22 @@ func (h *WebHandler) ServeReceivePage(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
 	w.Header().Set("Link", `</llms.txt>; rel="describedby"; type="text/markdown"`)
 	h.serveHTML(w, r, "receive.html")
+}
+
+// publicServiceHost is the service that the privacy policy covers.
+const publicServiceHost = "sp2p.io"
+
+// ServePrivacyPage serves the privacy policy. It covers the public service
+// only, so a self-hosted server, whose operator is responsible for its own
+// policy, answers 404.
+func (h *WebHandler) ServePrivacyPage(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w)
+	u, err := url.Parse(h.baseURL)
+	if err != nil || u.Hostname() != publicServiceHost || h.distFS == nil {
+		http.NotFound(w, r)
+		return
+	}
+	h.serveHTML(w, r, "privacy.html")
 }
 
 // ServeLLMs serves the concise LLM-oriented site index.

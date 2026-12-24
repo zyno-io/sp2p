@@ -207,6 +207,11 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("/llm.md", webHandler.ServeAgentGuide)
 	mux.HandleFunc("/agents.md", webHandler.ServeAgentGuide)
 
+	// Privacy policy of the public service. The second route keeps the static
+	// fallback below from serving the file on self-hosted servers.
+	mux.HandleFunc("/privacy", webHandler.ServePrivacyPage)
+	mux.HandleFunc("/privacy.html", webHandler.ServePrivacyPage)
+
 	// Agent Skills discovery (current and legacy well-known layouts).
 	skillHandler.Register(mux)
 

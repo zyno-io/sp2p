@@ -3,6 +3,8 @@ WORKDIR /app/web
 COPY web/package.json web/package-lock.json* ./
 RUN npm ci
 COPY web/ .
+# The web build renders the privacy page from this file.
+COPY PRIVACY.md /app/
 RUN npm run build
 
 FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS go-builder
