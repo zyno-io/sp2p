@@ -28,6 +28,14 @@ export function CopyLink(transferID: string): $CancellablePromise<void> {
 }
 
 /**
+ * OpenPrivacy opens the privacy policy in the browser. It is always the public
+ * service's page: the policy covers the app whichever server is the default.
+ */
+export function OpenPrivacy(): $CancellablePromise<void> {
+    return $Call.ByID(3610153815);
+}
+
+/**
  * OpenUpdate opens the default server's download for this OS in the browser.
  */
 export function OpenUpdate(): $CancellablePromise<void> {

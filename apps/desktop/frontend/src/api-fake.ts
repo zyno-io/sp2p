@@ -391,6 +391,7 @@ export function createFakeApi(params: URLSearchParams): Api {
     copyLink: noop,
     reveal: noop,
     openUpdate: noop,
+    openPrivacy: noop,
     restartToUpdate: () => Promise.resolve("ok"),
   };
 }

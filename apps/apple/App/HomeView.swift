@@ -52,6 +52,9 @@ struct HomeView: View {
                 Text("Received files are saved to SP2P › Received in the Files app.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            // Both app stores require a link to the policy inside the app.
+            Link("Privacy policy", destination: URL(string: "https://sp2p.io/privacy")!)
+                .font(.footnote)
         }
         .onChange(of: pickedItems) { _, items in
             guard !items.isEmpty else { return }

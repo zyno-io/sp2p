@@ -131,24 +131,43 @@ func TestBridgePreservesHalfClose(t *testing.T) {
 	}
 }
 
-func TestServeBridgesTCPStreamToUnixTarget(t *testing.T) {
-	file, err := os.CreateTemp("", "sp2p-tunnel-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := file.Name() + ".sock"
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(file.Name()); err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestServeBridgesTCPStreamToTarget(t *testing.T) {
+	t.Run("tcp", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		testServeBridges(t, listener)
+	})
+	t.Run("unix", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			// ParseEndpoint refuses Unix endpoints there, and Windows can leave
+			// a read on the peer pending even after this end is closed.
+			t.Skip("Unix endpoints are unsupported on native Windows")
+		}
+		file, err := os.CreateTemp("", "sp2p-tunnel-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := file.Name() + ".sock"
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(file.Name()); err != nil {
+			t.Fatal(err)
+		}
+		listener, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(path)
+		testServeBridges(t, listener)
+	})
+}
+
+func testServeBridges(t *testing.T, listener net.Listener) {
+	t.Helper()
 	defer listener.Close()
-	defer os.Remove(path)
 	accepted := make(chan net.Conn, 1)
 	go func() {
 		conn, acceptErr := listener.Accept()
@@ -160,9 +179,17 @@ func TestServeBridgesTCPStreamToUnixTarget(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	serveDone := make(chan error, 1)
-	go func() { serveDone <- Serve(ctx, stream, Endpoint{Network: "unix", Address: path}) }()
+	go func() {
+		serveDone <- Serve(ctx, stream, Endpoint{Network: listener.Addr().Network(), Address: listener.Addr().String()})
+	}()
 	target := <-accepted
 	defer target.Close()
+	// Fail rather than hang if an EOF never arrives.
+	for _, conn := range []net.Conn{target, peer} {
+		if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := peer.Write([]byte("request")); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +211,7 @@ func TestServeBridgesTCPStreamToUnixTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 	} else {
-		t.Fatal("Unix target lacks CloseWrite")
+		t.Fatal("target lacks CloseWrite")
 	}
 	response, err := io.ReadAll(peer)
 	if err != nil {

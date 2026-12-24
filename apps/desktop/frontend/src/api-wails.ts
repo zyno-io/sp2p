@@ -31,6 +31,7 @@ export function createWailsApi(): Api {
     copyLink: (id) => Native.CopyLink(id),
     reveal: (id) => Native.Reveal(id),
     openUpdate: () => Native.OpenUpdate(),
+    openPrivacy: () => Native.OpenPrivacy(),
     restartToUpdate: () => Native.RestartToUpdate(),
   };
 }

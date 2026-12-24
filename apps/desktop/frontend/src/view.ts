@@ -189,6 +189,10 @@ export async function start(api: Api): Promise<void> {
   foot.appendChild(el("span", "footer-brand", "SP2P"));
   if (info.version) foot.appendChild(el("span", undefined, `v${info.version}`));
   if (info.server) foot.appendChild(el("span", undefined, `Server: ${info.server}`));
+  const privacy = el("button", "footer-link", "Privacy policy");
+  privacy.type = "button";
+  privacy.addEventListener("click", () => void api.openPrivacy());
+  foot.appendChild(privacy);
 
   try {
     store.applySnapshot(await api.snapshot());

@@ -2,6 +2,7 @@
 
 package io.zyno.sp2p.app.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.zyno.sp2p.app.state.AppInfo
@@ -57,7 +60,25 @@ fun Sp2pScreen(
                     Text("v${info.version}", style = MaterialTheme.typography.labelMedium, color = dim)
                     Text("Server: ${info.server}", style = MaterialTheme.typography.labelMedium, color = dim)
                 }
+                PrivacyLink()
             }
         }
     }
+}
+
+/** Both app stores require a link to the policy inside the app. */
+@Composable
+private fun PrivacyLink() {
+    val uriHandler = LocalUriHandler.current
+    Text(
+        "Privacy policy",
+        Modifier
+            .clickable(role = Role.Button) {
+                // Throws when the device has no browser.
+                runCatching { uriHandler.openUri("https://sp2p.io/privacy") }
+            }
+            .padding(vertical = 12.dp),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }

@@ -5,6 +5,7 @@ package conn
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,7 +72,9 @@ func TestNewLaneTraceAndPairTypesOverRealConnection(t *testing.T) {
 	}
 
 	for name, lane := range map[string]*WebRTCLane{"sender": senderLane, "receiver": receiverLane} {
-		trace := lane.Trace()
+		// pion delivers ICE state changes from its own goroutine, so they can
+		// reach the trace just after the DataChannel opens.
+		trace := waitForTrace(ctx, lane, "conn=", "ice=", "dc=open")
 		var sawConn, sawICE, sawOpen bool
 		for _, ev := range trace {
 			if ev.MS < 0 {
@@ -110,6 +113,28 @@ func TestNewLaneTraceAndPairTypesOverRealConnection(t *testing.T) {
 			default:
 				t.Fatalf("%s: unexpected candidate type %q in pair %q", name, part, pair)
 			}
+		}
+	}
+}
+
+// waitForTrace returns the lane's trace once it has an event with each prefix,
+// or as it stands when ctx ends.
+func waitForTrace(ctx context.Context, lane *WebRTCLane, prefixes ...string) []LaneTraceEvent {
+	for {
+		trace := lane.Trace()
+		missing := false
+		for _, prefix := range prefixes {
+			if !slices.ContainsFunc(trace, func(ev LaneTraceEvent) bool { return strings.HasPrefix(ev.Event, prefix) }) {
+				missing = true
+			}
+		}
+		if !missing {
+			return trace
+		}
+		select {
+		case <-ctx.Done():
+			return trace
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
 }
