@@ -1,6 +1,29 @@
 const esbuild = require("esbuild");
 const fs = require("fs");
 const path = require("path");
+const { Marked } = require("marked");
+
+const REPO_URL = "https://github.com/zyno-io/sp2p/blob/main/";
+
+// Renders one of the repo's policy documents. The Markdown file stays the only
+// copy of the text. Links relative to the repo point at GitHub, and headings
+// get ids so sections can be linked.
+function renderPolicy(file) {
+  const md = new Marked({
+    renderer: {
+      heading({ tokens, depth, text }) {
+        const id = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        return `<h${depth} id="${id}">${this.parser.parseInline(tokens)}</h${depth}>\n`;
+      },
+    },
+    walkTokens(token) {
+      if (token.type === "link" && !/^(https?:|mailto:|#|\/)/.test(token.href)) {
+        token.href = REPO_URL + token.href;
+      }
+    },
+  });
+  return md.parse(fs.readFileSync(path.join("..", file), "utf8"));
+}
 
 async function build() {
   // Clean dist.
@@ -48,6 +71,14 @@ async function build() {
     content = content.replace("style.css", cssName);
     fs.writeFileSync(path.join("dist", html), content);
   }
+
+  // Public-service privacy policy, served at /privacy on sp2p.io only.
+  fs.writeFileSync(
+    path.join("dist", "privacy.html"),
+    fs.readFileSync("privacy.html", "utf8")
+      .replace("style.css", cssName)
+      .replace("<!--SP2P_POLICY-->", () => renderPolicy("PRIVACY.md")),
+  );
 
   // Copy favicon and the pre-paint theme script (loaded from <head>).
   fs.copyFileSync("favicon.svg", path.join("dist", "favicon.svg"));

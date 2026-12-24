@@ -6,6 +6,10 @@ This project uses [Semantic Versioning](https://semver.org/). During early devel
 
 ## [Unreleased]
 
+### Added
+
+- The privacy policy is now a page at [sp2p.io/privacy](https://sp2p.io/privacy). It also covers the SP2P apps and says how long information is kept. Self-hosted servers don't serve it.
+
 ## [0.10.3] - 2026-12-23
 
 ### Changed
