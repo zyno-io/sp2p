@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Effective: December 23, 2026
+Effective: December 24, 2026
 
 This policy covers the public SP2P service at [sp2p.io](https://sp2p.io): the website, the signaling server, the TURN relay, and the one-shot bootstrap scripts. It also covers the SP2P apps for Mac, Windows, iPhone, iPad, and Android, the command-line tool when it uses sp2p.io, and the SP2P agent skill and Claude Code plugin. The service is operated by Signal24 LLC dba Zyno Consulting ("we").
 
